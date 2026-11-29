@@ -6,15 +6,18 @@
     <Product>EternalDownpatcher</Product>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <Version>1.3.2</Version>
+    <Version>1.3.4</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <DefaultItemExcludes>$(DefaultItemExcludes);DOWNPATCH_FILES\**;checks\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
+  <None Update="LICENSE" CopyToOutputDirectory="PreserveNewest" />
   <Content Include="data\**\*">
     <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
   </Content>
