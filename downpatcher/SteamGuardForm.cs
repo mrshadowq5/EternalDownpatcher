@@ -18,14 +18,15 @@ internal sealed class SteamGuardForm : Form
         ShowInTaskbar = false;
         ClientSize = new Size(420, 164);
         Font = new Font("Segoe UI", 9F);
-        BackColor = dark ? Color.FromArgb(21, 23, 28) : Color.FromArgb(245, 247, 250);
-        ForeColor = dark ? Color.FromArgb(235, 238, 245) : Color.FromArgb(25, 28, 33);
+        var palette = MainForm.GetThemePalette(dark);
+        BackColor = palette.FormBack;
+        ForeColor = palette.TextColor;
 
         Label message = new() { Text = prompt, ForeColor = ForeColor };
         message.SetBounds(12, 12, 396, 58);
         _codeTextBox.SetBounds(12, 76, 396, 25);
         _codeTextBox.UseSystemPasswordChar = true;
-        _codeTextBox.BackColor = dark ? Color.FromArgb(32, 36, 43) : Color.White;
+        _codeTextBox.BackColor = palette.InputBack;
         _codeTextBox.ForeColor = ForeColor;
         Button confirm = new() { Text = confirmText };
         confirm.SetBounds(202, 120, 100, 28);
@@ -38,7 +39,7 @@ internal sealed class SteamGuardForm : Form
         cancel.SetBounds(308, 120, 100, 28);
         foreach (Button button in new[] { confirm, cancel })
         {
-            button.BackColor = dark ? Color.FromArgb(42, 47, 56) : Color.FromArgb(238, 241, 246);
+            button.BackColor = palette.ButtonBack;
             button.ForeColor = ForeColor;
             button.FlatStyle = FlatStyle.Flat;
         }
