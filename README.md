@@ -5,14 +5,23 @@ A Downpatcher for DOOM Eternal.
 
 ![Preview](https://github.com/mrshadowq5/EternalDownpatcher/blob/main/assets/preview.png?raw=true)
 
-## Why this project exists
+### Why this project exists
 
 I created EternalDownpatcher as a separate implementation after running into issues using [Xiae's Downpatcher](https://github.com/mcdalcin/DoomEternalDownpatcher).
-Also, EternalDownpatcher downloads [DepotDownloader](https://github.com/SteamRE/DepotDownloader) when it is missing and checks for updates after startup.
 
-***EternalDownpatcher is not meant to disrespect or replace any existing projects. It was made to solve issues I personally encountered and to make the downpatching process more reliable for my own use and for others who run into the same problems.***
+---
 
-## Important
+## _EternalDownpatcher checks_:
+
+- **Installed version.** Before a downpatch, EternalDownpatcher identifies the installed build and checks that the selected version is older.
+- **Existing files.** It checks the size and SHA-1 hash of files it plans to keep. If a file is missing or its contents differ from the target version, it gets downloaded again.
+- **Downloaded files.** Before reporting success, it verifies the downloaded files against the Steam manifests for the selected version. In **Download All Files** mode, it also flags unexpected files in the download folder.
+- **Changes during a download.** When backups are enabled, it checks the installed version again before applying the patch. If Steam updated the game in the meantime, the patch stops.
+- **Backup integrity.** Before restoring a backup made with 1.3.4, it verifies the saved files and checks that the backup belongs to this installation and is the next one to restore. If a patched file was edited afterward, it stops and tells you which file changed.
+
+---
+
+#### Important
 
 You **must own** [DOOM Eternal](https://store.steampowered.com/app/782330/DOOM_Eternal/) on **Steam**.
 
