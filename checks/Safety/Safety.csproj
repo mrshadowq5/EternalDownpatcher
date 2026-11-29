@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../downpatcher/PatchBackup.cs" Link="PatchBackup.cs" />
+    <Compile Include="../../downpatcher/ManifestRollbackPlanner.cs" Link="ManifestRollbackPlanner.cs" />
+    <Compile Include="../../downpatcher/SteamManifestReader.cs" Link="SteamManifestReader.cs" />
+    <Compile Include="../../downpatcher/DownloadedPayload.cs" Link="DownloadedPayload.cs" />
+    <Compile Include="../../downpatcher/GameDownloadOperation.cs" Link="GameDownloadOperation.cs" />
+  </ItemGroup>
+</Project>
