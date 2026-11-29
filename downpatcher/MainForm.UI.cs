@@ -30,11 +30,12 @@ public sealed partial class MainForm : Form
         _subtitleLabel.ForeColor = Color.DimGray;
         _subtitleLabel.SetBounds(12, 30, 260, 18);
         _themeToggleButton.SetBounds(626, 10, 34, 28);
-        _themeToggleButton.Font = new Font("Segoe UI Symbol", 10F);
+        _themeToggleButton.Font = new Font("Segoe MDL2 Assets", 12F);
         _themeToggleButton.Click += ThemeToggleButton_Click;
         _settingsButton.SetBounds(672, 10, 34, 28);
         _settingsButton.Click += SettingsButton_Click;
-        InitializeButtonIcons();
+        _settingsButton.Font = _themeToggleButton.Font;
+        _settingsButton.Text = "\uE713";
 
         _gameFolderStatusLabel.SetBounds(12, 55, 455, 22);
         _gameFolderStatusLabel.Text = "DOOM Eternal root folder has not been selected.";
@@ -47,7 +48,7 @@ public sealed partial class MainForm : Form
         _versionLabel.AutoSize = false;
         _versionLabel.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
         _versionLabel.SetBounds(12, 92, 140, 20);
-        _loginLabel.Text = "Steam Login *";
+        _loginLabel.Text = "Steam Account Name *";
         _loginLabel.AutoSize = false;
         _loginLabel.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
         _loginLabel.SetBounds(160, 92, 160, 20);
@@ -57,34 +58,43 @@ public sealed partial class MainForm : Form
         _passwordLabel.SetBounds(330, 92, 160, 20);
         _versionComboBox.SetBounds(12, 114, 140, 25);
         _versionComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        _versionComboBox.DropDownWidth = 340;
+        _versionComboBox.IntegralHeight = false;
+        _versionComboBox.DropDown += (_, _) =>
+        {
+            int longest = _versionComboBox.Items.Cast<DownpatchVersion>()
+                .Select(item => TextRenderer.MeasureText(item.DisplayName, _versionComboBox.Font).Width)
+                .DefaultIfEmpty(0).Max();
+            _versionComboBox.DropDownWidth = Math.Max(_versionComboBox.Width,
+                longest + SystemInformation.VerticalScrollBarWidth + LogicalToDeviceUnits(6));
+            _versionComboBox.DropDownHeight = _versionComboBox.ItemHeight * Math.Clamp(_versionComboBox.Items.Count, 1, 7) + 2;
+        };
         _versionComboBox.SelectedIndexChanged += (_, _) =>
+        {
             _versionToolTip.SetToolTip(_versionComboBox, GetSelectedVersion()?.DisplayName ?? "");
+            UpdateRequiredFieldsStatus();
+        };
         _steamUsernameTextBox.SetBounds(160, 114, 160, 25);
+        _steamUsernameTextBox.TextChanged += (_, _) => UpdateRequiredFieldsStatus();
         _steamPasswordTextBox.SetBounds(330, 114, 160, 25);
         _steamPasswordTextBox.UseSystemPasswordChar = true;
-        _requiredFieldsLabel.SetBounds(500, 117, 205, 20);
-        _requiredFieldsLabel.Text = "* Required fields missing";
-        _requiredFieldsLabel.ForeColor = Color.Red;
+        _steamPasswordTextBox.TextChanged += (_, _) => UpdateRequiredFieldsStatus();
+        _requiredFieldsLabel.SetBounds(500, 117, 208, 37);
+        _requiredFieldsLabel.AutoEllipsis = true;
         _folderLabel.Text = "Patch Files Folder";
         _folderLabel.Font = new Font(Font, FontStyle.Bold);
         _folderLabel.SetBounds(12, 155, 590, 20);
-        _downpatchFolderTextBox.SetBounds(12, 177, 590, 25);
+        _downpatchFolderTextBox.SetBounds(12, 177, 654, 25);
         _downpatchFolderTextBox.Text = GetDefaultPatchFilesFolder();
-        _selectDownpatchFolderButton.SetBounds(610, 176, 98, 26);
-        _selectDownpatchFolderButton.Text = "Browse";
+        _downpatchFolderTextBox.TextChanged += (_, _) => UpdateRequiredFieldsStatus();
+        _selectDownpatchFolderButton.SetBounds(674, 176, 34, 26);
+        _selectDownpatchFolderButton.Font = _settingsButton.Font;
+        _selectDownpatchFolderButton.Text = "\uED25";
         _selectDownpatchFolderButton.Click += SelectDownpatchFolderButton_Click;
         _startButton.SetBounds(12, 216, 112, 34);
         _startButton.Text = "Downpatch";
         _startButton.Font = new Font(Font, FontStyle.Bold);
         _startButton.Click += StartButton_Click;
-        _startButton.EnabledChanged += (_, _) =>
-            ApplyThemeToControl(_startButton, CaptureCurrentThemePalette(), _isDarkTheme);
-        _cancelButton.SetBounds(130, 219, 75, 27);
-        _cancelButton.Text = "Cancel";
-        _cancelButton.Enabled = false;
-        _cancelButton.Click += CancelButton_Click;
-        _downloadModePanel.SetBounds(215, 216, 323, 34);
+        _downloadModePanel.SetBounds(150, 216, 318, 34);
         _downloadAllFilesRadioButton.SetBounds(0, 0, 165, 34);
         _downloadAllFilesRadioButton.Text = "Download All Files";
         _downloadAllFilesRadioButton.Font = new Font(Font, FontStyle.Bold);
@@ -93,24 +103,25 @@ public sealed partial class MainForm : Form
         _downloadAllFilesRadioButton.Enabled = true;
         _downloadAllFilesRadioButton.CheckedChanged += DownloadMode_CheckedChanged;
         _downloadAllFilesRadioButton.Paint += PaintModeRadioButton;
-        _patchExistingRadioButton.SetBounds(175, 0, 148, 34);
+        _patchExistingRadioButton.SetBounds(173, 2, 145, 30);
         _patchExistingRadioButton.Text = "Downpatch";
         _patchExistingRadioButton.Font = new Font(Font, FontStyle.Bold);
         _patchExistingRadioButton.Cursor = Cursors.Hand;
         _patchExistingRadioButton.Paint += PaintModeRadioButton;
-        // A shared parent gives the two modes native, mutually exclusive selection.
+        // Put both buttons in one panel so choosing one clears the other
         _downloadModePanel.Controls.Add(_downloadAllFilesRadioButton);
         _downloadModePanel.Controls.Add(_patchExistingRadioButton);
-        _validateFilesCheckBox.SetBounds(548, 216, 160, 34);
+        _validateFilesCheckBox.SetBounds(488, 221, 152, 24);
         _validateFilesCheckBox.Text = "Validate files";
-        _validateFilesCheckBox.Font = new Font(Font, FontStyle.Bold);
+        _validateFilesCheckBox.Font = Font;
         _validateFilesCheckBox.Cursor = Cursors.Hand;
         _validateFilesCheckBox.Checked = true;
         _consoleLabel.Text = "Output Log";
         _consoleLabel.Font = new Font(Font, FontStyle.Bold);
         _consoleLabel.SetBounds(12, 261, 120, 20);
-        _copyLogButton.SetBounds(610, 256, 98, 27);
-        _copyLogButton.Text = "Copy Log";
+        _copyLogButton.SetBounds(680, 256, 28, 27);
+        _copyLogButton.Font = new Font("Segoe MDL2 Assets", 12F);
+        _copyLogButton.Text = "\uE77F";
         _copyLogButton.Click += CopyLogButton_Click;
         _consoleBox.SetBounds(12, 287, 696, 125);
         _consoleBox.Multiline = true;
@@ -122,15 +133,16 @@ public sealed partial class MainForm : Form
         _consoleBox.Font = new Font("Consolas", 9.5F);
         _consoleBox.BorderStyle = BorderStyle.FixedSingle;
         _consoleBox.ScrollBars = ScrollBars.Vertical;
-        _restoreProgressBar.SetBounds(12, 421, 318, 24);
+        _restoreProgressBar.SetBounds(170, 423, 330, 20);
         _restoreProgressBar.Style = ProgressBarStyle.Marquee;
         _restoreProgressBar.MarqueeAnimationSpeed = 30;
         _restoreProgressBar.Visible = false;
-        _restoreBackupButton.SetBounds(345, 421, 145, 24);
+        _restoreBackupButton.SetBounds(12, 418, 145, 28);
         _restoreBackupButton.Text = "Restore Backup";
         _restoreBackupButton.Click += RestoreBackupButton_Click;
-        _openOutputFolderButton.SetBounds(500, 421, 98, 24);
-        _openOutputFolderButton.Text = "Open Folder";
+        _openOutputFolderButton.SetBounds(670, 418, 38, 28);
+        _openOutputFolderButton.Font = _settingsButton.Font;
+        _openOutputFolderButton.Text = "\uEC51";
         _openOutputFolderButton.Click += OpenOutputFolderButton_Click;
         Controls.Add(_titleLabel);
         Controls.Add(_subtitleLabel);
@@ -149,7 +161,6 @@ public sealed partial class MainForm : Form
         Controls.Add(_downpatchFolderTextBox);
         Controls.Add(_selectDownpatchFolderButton);
         Controls.Add(_startButton);
-        Controls.Add(_cancelButton);
         Controls.Add(_downloadModePanel);
         Controls.Add(_validateFilesCheckBox);
         Controls.Add(_consoleLabel);
@@ -177,8 +188,7 @@ public sealed partial class MainForm : Form
         if (sender is not Control control || control.Enabled)
             return;
 
-        // Flat WinForms controls ignore ForeColor when disabled. Paint their
-        // captions explicitly so they remain readable against either theme.
+        // WinForms ignores the text color on disabled controls, so draw the labels in a color that suits the theme
         Color textColor = LerpColor(control.BackColor, control.ForeColor, 0.65);
         if (control is Button button && button.Image is null)
         {
@@ -198,14 +208,14 @@ public sealed partial class MainForm : Form
     private static void PaintModeCheckBox(object? sender, PaintEventArgs e)
     {
         if (sender is CheckBox checkBox)
-            PaintCheckBox(checkBox, e.Graphics, prominent: true);
+            PaintCheckBox(checkBox, e.Graphics, prominent: false);
     }
 
     private static void PaintModeRadioButton(object? sender, PaintEventArgs e)
     {
         if (sender is not RadioButton radioButton)
             return;
-        Color accent = Color.FromArgb(0, 120, 215);
+        Color accent = radioButton.FlatAppearance.CheckedBackColor;
         Color backgroundColor = LerpColor(radioButton.BackColor, radioButton.ForeColor, 0.05);
         if (radioButton.Enabled && radioButton.Checked)
             backgroundColor = LerpColor(backgroundColor, accent, 0.14);
@@ -241,7 +251,7 @@ public sealed partial class MainForm : Form
 
     internal static void PaintCheckBox(CheckBox checkBox, Graphics graphics, bool prominent)
     {
-        Color accent = Color.FromArgb(0, 120, 215);
+        Color accent = checkBox.FlatAppearance.CheckedBackColor;
         Color backgroundColor = prominent ? LerpColor(checkBox.BackColor, checkBox.ForeColor, 0.05) : checkBox.BackColor;
         if (prominent && checkBox.Enabled && checkBox.Checked)
             backgroundColor = LerpColor(backgroundColor, accent, 0.14);
@@ -286,7 +296,7 @@ public sealed partial class MainForm : Form
             ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(checkBox.ClientRectangle, -4, -4), textColor, backgroundColor);
     }
 
-    private readonly record struct ThemePalette(Color FormBack, Color TextColor, Color MutedTextColor, Color InputBack, Color InputFore, Color InputBorder, Color ButtonBack, Color ButtonFore, Color ButtonHover, Color ButtonDown, Color ErrorColor, Color SuccessColor, Color LogBack, Color LogFore);
+    internal readonly record struct ThemePalette(Color FormBack, Color TextColor, Color MutedTextColor, Color InputBack, Color InputFore, Color InputBorder, Color ButtonBack, Color ButtonFore, Color ButtonHover, Color ButtonDown, Color ErrorColor, Color SuccessColor, Color LogBack, Color LogFore, Color AccentColor);
     private void ConfigureThemeTransition()
     {
         _themeTransitionTimer.Interval = 15;
@@ -324,22 +334,38 @@ public sealed partial class MainForm : Form
     private ThemePalette CaptureCurrentThemePalette()
     {
         ThemePalette fallback = GetThemePalette(_isDarkTheme);
-        return new ThemePalette(BackColor, ForeColor, fallback.MutedTextColor, _steamUsernameTextBox.BackColor, _steamUsernameTextBox.ForeColor, fallback.InputBorder, _cancelButton.BackColor, _cancelButton.ForeColor, fallback.ButtonHover, fallback.ButtonDown, fallback.ErrorColor, fallback.SuccessColor, _consoleBox.BackColor, _consoleBox.ForeColor);
+        return new ThemePalette(BackColor, ForeColor, fallback.MutedTextColor, _steamUsernameTextBox.BackColor, _steamUsernameTextBox.ForeColor, fallback.InputBorder, _copyLogButton.BackColor, _copyLogButton.ForeColor, fallback.ButtonHover, fallback.ButtonDown, fallback.ErrorColor, fallback.SuccessColor, _consoleBox.BackColor, _consoleBox.ForeColor, _downloadAllFilesRadioButton.FlatAppearance.CheckedBackColor);
     }
 
-    private static ThemePalette GetThemePalette(bool dark)
+    internal static ThemePalette GetThemePalette(bool dark)
     {
         if (dark)
         {
-            return new ThemePalette(Color.FromArgb(21, 23, 28), Color.FromArgb(235, 238, 245), Color.FromArgb(170, 176, 188), Color.FromArgb(32, 36, 43), Color.FromArgb(240, 243, 250), Color.FromArgb(74, 82, 97), Color.FromArgb(42, 47, 56), Color.FromArgb(240, 243, 250), Color.FromArgb(52, 59, 70), Color.FromArgb(35, 40, 48), Color.FromArgb(255, 107, 107), Color.FromArgb(123, 216, 143), Color.Black, Color.FromArgb(235, 235, 235));
+            return new ThemePalette(Color.FromArgb(21, 23, 28), Color.FromArgb(235, 238, 245), Color.FromArgb(170, 176, 188), Color.FromArgb(32, 36, 43), Color.FromArgb(240, 243, 250), Color.FromArgb(74, 82, 97), Color.FromArgb(42, 47, 56), Color.FromArgb(240, 243, 250), Color.FromArgb(52, 59, 70), Color.FromArgb(35, 40, 48), Color.FromArgb(255, 107, 107), Color.FromArgb(123, 216, 143), Color.Black, Color.FromArgb(235, 235, 235), Color.FromArgb(0, 120, 215));
         }
 
-        return new ThemePalette(Color.FromArgb(245, 247, 250), Color.FromArgb(25, 28, 33), Color.FromArgb(90, 98, 110), Color.White, Color.FromArgb(25, 28, 33), Color.FromArgb(200, 207, 218), Color.FromArgb(238, 241, 246), Color.FromArgb(25, 28, 33), Color.FromArgb(226, 231, 238), Color.FromArgb(215, 221, 230), Color.FromArgb(210, 45, 45), Color.FromArgb(32, 145, 70), Color.Black, Color.FromArgb(235, 235, 235));
+        Color ink = Color.FromArgb(39, 49, 57);
+        return new ThemePalette(
+            FormBack: Color.FromArgb(202, 207, 211),
+            TextColor: ink,
+            MutedTextColor: Color.FromArgb(69, 79, 88),
+            InputBack: Color.FromArgb(226, 230, 232),
+            InputFore: ink,
+            InputBorder: Color.FromArgb(89, 103, 114),
+            ButtonBack: Color.FromArgb(188, 197, 204),
+            ButtonFore: ink,
+            ButtonHover: Color.FromArgb(177, 190, 199),
+            ButtonDown: Color.FromArgb(164, 180, 192),
+            ErrorColor: Color.FromArgb(143, 52, 55),
+            SuccessColor: Color.FromArgb(43, 93, 71),
+            LogBack: Color.FromArgb(52, 61, 68),
+            LogFore: Color.FromArgb(222, 228, 232),
+            AccentColor: Color.FromArgb(48, 92, 124));
     }
 
     private static ThemePalette LerpThemePalette(ThemePalette from, ThemePalette to, double amount)
     {
-        return new ThemePalette(LerpColor(from.FormBack, to.FormBack, amount), LerpColor(from.TextColor, to.TextColor, amount), LerpColor(from.MutedTextColor, to.MutedTextColor, amount), LerpColor(from.InputBack, to.InputBack, amount), LerpColor(from.InputFore, to.InputFore, amount), LerpColor(from.InputBorder, to.InputBorder, amount), LerpColor(from.ButtonBack, to.ButtonBack, amount), LerpColor(from.ButtonFore, to.ButtonFore, amount), LerpColor(from.ButtonHover, to.ButtonHover, amount), LerpColor(from.ButtonDown, to.ButtonDown, amount), LerpColor(from.ErrorColor, to.ErrorColor, amount), LerpColor(from.SuccessColor, to.SuccessColor, amount), LerpColor(from.LogBack, to.LogBack, amount), LerpColor(from.LogFore, to.LogFore, amount));
+        return new ThemePalette(LerpColor(from.FormBack, to.FormBack, amount), LerpColor(from.TextColor, to.TextColor, amount), LerpColor(from.MutedTextColor, to.MutedTextColor, amount), LerpColor(from.InputBack, to.InputBack, amount), LerpColor(from.InputFore, to.InputFore, amount), LerpColor(from.InputBorder, to.InputBorder, amount), LerpColor(from.ButtonBack, to.ButtonBack, amount), LerpColor(from.ButtonFore, to.ButtonFore, amount), LerpColor(from.ButtonHover, to.ButtonHover, amount), LerpColor(from.ButtonDown, to.ButtonDown, amount), LerpColor(from.ErrorColor, to.ErrorColor, amount), LerpColor(from.SuccessColor, to.SuccessColor, amount), LerpColor(from.LogBack, to.LogBack, amount), LerpColor(from.LogFore, to.LogFore, amount), LerpColor(from.AccentColor, to.AccentColor, amount));
     }
 
     private static Color LerpColor(Color from, Color to, double amount)
@@ -405,14 +431,25 @@ public sealed partial class MainForm : Form
             button.FlatAppearance.MouseOverBackColor = palette.ButtonHover;
             button.FlatAppearance.MouseDownBackColor = palette.ButtonDown;
             button.Cursor = Cursors.Hand;
-            if (button == _startButton)
+            if (button == _startButton || button == _restoreBackupButton ||
+                (button == _selectGameFolderButton && !_downloadAllFilesRadioButton.Checked))
             {
-                Color accent = Color.FromArgb(0, 120, 215);
+                bool cancelling = button == _startButton && _isRunning && !_isRestoringBackup;
+                Color accent = cancelling ? Color.FromArgb(206, 65, 70) : palette.AccentColor;
                 Color background = LerpColor(palette.FormBack, palette.TextColor, 0.05);
-                button.BackColor = button.Enabled ? LerpColor(background, accent, 0.14) : background;
+                button.BackColor = LerpColor(background, accent, cancelling ? 0.48 : button.Enabled ? 0.14 : 0.06);
+                button.FlatAppearance.BorderColor = LerpColor(background, accent, button == _startButton ? 0.8 : 0.50);
                 button.ForeColor = palette.TextColor;
-                button.FlatAppearance.MouseOverBackColor = LerpColor(background, accent, 0.22);
-                button.FlatAppearance.MouseDownBackColor = LerpColor(background, accent, 0.32);
+                button.FlatAppearance.MouseOverBackColor = LerpColor(button.BackColor, accent, 0.16);
+                button.FlatAppearance.MouseDownBackColor = LerpColor(button.BackColor, accent, 0.28);
+            }
+            else if (button == _themeToggleButton || button == _settingsButton ||
+                button == _snowButton || button == _openOutputFolderButton)
+            {
+                button.ForeColor = Color.White;
+                button.BackColor = dark ? palette.ButtonBack : Color.FromArgb(77, 86, 99);
+                button.FlatAppearance.MouseOverBackColor = LerpColor(button.BackColor, Color.White, 0.14);
+                button.FlatAppearance.MouseDownBackColor = LerpColor(button.BackColor, Color.Black, 0.2);
             }
         }
         else if (control is RadioButton radioButton)
@@ -420,6 +457,7 @@ public sealed partial class MainForm : Form
             radioButton.BackColor = palette.FormBack;
             radioButton.ForeColor = palette.TextColor;
             radioButton.FlatStyle = FlatStyle.Flat;
+            radioButton.FlatAppearance.CheckedBackColor = palette.AccentColor;
         }
         else if (control is CheckBox checkBox)
         {
@@ -427,7 +465,7 @@ public sealed partial class MainForm : Form
             checkBox.ForeColor = palette.TextColor;
             checkBox.FlatStyle = FlatStyle.Flat;
             checkBox.FlatAppearance.BorderColor = palette.InputBorder;
-            checkBox.FlatAppearance.CheckedBackColor = dark ? Color.FromArgb(77, 163, 255) : Color.FromArgb(0, 120, 215);
+            checkBox.FlatAppearance.CheckedBackColor = palette.AccentColor;
             checkBox.FlatAppearance.MouseOverBackColor = palette.ButtonHover;
         }
         else if (control is Label label)
@@ -479,7 +517,7 @@ public sealed partial class MainForm : Form
     {
         bool newDarkMode = !_isDarkTheme;
         _userSettings.DarkMode = newDarkMode;
-        UserSettingsStore.Save(_userSettings);
+        if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
         StartThemeTransition(newDarkMode);
     }
 
@@ -487,71 +525,22 @@ public sealed partial class MainForm : Form
 
     #region Icons
 
-    private Image? _settingsIconImage;
-    private Image? _sunIconImage;
-    private Image? _moonIconImage;
+    private void UpdateThemeToggleIcon(bool dark) => _themeToggleButton.Text = dark ? "\uE706" : "\uE708";
 
-    private void InitializeButtonIcons()
+    private void SetButtonHint(Button button, string text)
     {
-        _settingsIconImage = TryLoadButtonImage("settings-toolbar.png");
-        _sunIconImage = TryLoadButtonImage("theme-sun.png");
-        _moonIconImage = TryLoadButtonImage("theme-moon.png");
-
-        _settingsButton.ImageAlign = ContentAlignment.MiddleCenter;
-        _themeToggleButton.ImageAlign = ContentAlignment.MiddleCenter;
-        _settingsButton.Image = _settingsIconImage;
-        _settingsButton.Text = _settingsIconImage is null ? "⚙" : string.Empty;
-        if (_settingsIconImage is null)
-        {
-            _settingsButton.Font = new Font("Segoe UI Symbol", 10F);
-        }
+        button.AccessibleName = text;
+        _versionToolTip.SetToolTip(button, text);
     }
 
-    private static Image? TryLoadButtonImage(string fileName)
+    private void UpdateActionButton()
     {
-        try
-        {
-            return LoadButtonImage(fileName, 16);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException)
-        {
-            // Missing or unreadable optional artwork should not prevent startup
-            return null;
-        }
-    }
-
-    private static Image LoadButtonImage(string fileName, int size)
-    {
-        string path = Path.Combine(GetAppWorkingFolder(), "assets", fileName);
-        using Image source = Image.FromFile(path);
-        Bitmap bitmap = new(size, size);
-        using Graphics graphics = Graphics.FromImage(bitmap);
-        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        graphics.Clear(Color.Transparent);
-        graphics.DrawImage(source, new Rectangle(0, 0, size, size));
-        return bitmap;
-    }
-
-    private void UpdateThemeToggleIcon(bool dark)
-    {
-        // Show the theme that clicking the button will switch to
-        Image? image = dark ? _sunIconImage : _moonIconImage;
-        _themeToggleButton.Image = image;
-        _themeToggleButton.Text = image is null ? (dark ? "☀" : "🌙") : string.Empty;
-    }
-
-    private void DisposeButtonIcons()
-    {
-        _settingsButton.Image = null;
-        _themeToggleButton.Image = null;
-        _settingsIconImage?.Dispose();
-        _sunIconImage?.Dispose();
-        _moonIconImage?.Dispose();
-        _settingsIconImage = null;
-        _sunIconImage = null;
-        _moonIconImage = null;
+        bool cancel = _isRunning && !_isRestoringBackup;
+        bool stopping = _operationCancellation?.IsCancellationRequested == true;
+        string action = _downloadAllFilesRadioButton.Checked ? "Download" : "Downpatch";
+        _startButton.Text = L(cancel ? (stopping ? "CancellingAction" : "CancelAction") : action);
+        _startButton.Enabled = _isRunning ? cancel && _operationCancellation != null && !stopping : _versions.Count > 0;
+        ApplyThemeToControl(_startButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
     }
 
     #endregion
@@ -571,7 +560,7 @@ public sealed partial class MainForm : Form
 
     private void SettingsButton_Click(object? sender, EventArgs e)
     {
-        using SettingsForm settingsForm = new(_userSettings);
+        using SettingsForm settingsForm = new(_userSettings, this);
         if (settingsForm.ShowDialog(this) != DialogResult.OK)
         {
             return;
@@ -584,6 +573,8 @@ public sealed partial class MainForm : Form
     {
         _userSettings.Language = settingsForm.SelectedLanguage;
         _userSettings.CreateBackup = settingsForm.CreateBackup;
+        _userSettings.RememberSteamAccount = settingsForm.RememberSteamAccount;
+        _userSettings.SteamAccountName = settingsForm.RememberSteamAccount ? _steamUsernameTextBox.Text.Trim() : "";
         if (!_saveSettings(_userSettings))
             MessageBox.Show(this, L("SettingsSaveFailed"), "EternalDownpatcher",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -602,11 +593,17 @@ public sealed partial class MainForm : Form
         _patchExistingRadioButton.Text = T(language, "PatchExistingMode");
         _validateFilesCheckBox.Text = T(language, "ValidateFiles");
         _consoleLabel.Text = T(language, "OutputLog");
-        _copyLogButton.Text = T(language, "CopyLog");
-        _selectDownpatchFolderButton.Text = T(language, "Browse");
+        _copyLogButton.AccessibleName = T(language, "CopyLog");
+        _versionToolTip.SetToolTip(_copyLogButton, _copyLogButton.AccessibleName);
+        SetButtonHint(_selectDownpatchFolderButton, T(language, "ChooseFolder"));
         _restoreBackupButton.Text = T(language, "RestoreBackup");
-        _openOutputFolderButton.Text = T(language, "OpenFolder");
-        _startButton.Text = _downloadAllFilesRadioButton.Checked ? T(language, "Download") : T(language, "Downpatch");
+        SetButtonHint(_restoreBackupButton, T(language, "RestoreHint"));
+        SetButtonHint(_openOutputFolderButton, T(language, "OpenFolder"));
+        SetButtonHint(_settingsButton, T(language, "SettingsHint"));
+        SetButtonHint(_themeToggleButton, T(language, "ThemeHint"));
+        UpdateActionButton();
+        UpdateSeasonControls();
+        ApplyThemeToControl(_selectGameFolderButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
         _folderLabel.Text = _downloadAllFilesRadioButton.Checked ? T(language, "DownloadFolder") : T(language, "PatchFilesFolder");
         if (_downloadAllFilesRadioButton.Checked)
         {
@@ -629,13 +626,8 @@ public sealed partial class MainForm : Form
             _gameFolderStatusLabel.Text = T(language, "RootSelectedButVersionNotDetected");
         }
 
-        if (string.IsNullOrWhiteSpace(_requiredFieldsLabel.Text) || _requiredFieldsLabel.Text.Contains("Required", StringComparison.OrdinalIgnoreCase) || _requiredFieldsLabel.Text.Contains("обяз", StringComparison.OrdinalIgnoreCase) || _requiredFieldsLabel.Text.Contains("oblig", StringComparison.OrdinalIgnoreCase))
-        {
-            _requiredFieldsLabel.Text = T(language, "RequiredFieldsMissing");
-        }
-
         UpdateBackupMode();
-        ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
+        UpdateRequiredFieldsStatus();
     }
 
     internal static string T(string language, string key)
@@ -644,7 +636,7 @@ public sealed partial class MainForm : Form
         {
             ["SelectGameFolder"] = "Select game folder",
             ["GameVersion"] = "Game Version *",
-            ["SteamUsername"] = "Steam Login *",
+            ["SteamUsername"] = "Steam Account Name *",
             ["SteamPassword"] = "Steam Password *",
             ["SettingsSaveFailed"] = "Could not save the application settings.",
             ["SteamGuardPrompt"] = "Enter the Steam Guard code from your email or authenticator app. The code will not be saved.",
@@ -666,7 +658,7 @@ public sealed partial class MainForm : Form
             ["ReuseVerifiedDownload"] = "Keeping the download folder. Existing selected files will be verified and reused; unrelated files will not be applied.",
             ["DirectReuseHint"] = "Backup off: check and update the game in place.",
             ["DirectGameFolder"] = "Game folder (updated directly)",
-            ["NoBackupConfirmation"] = "Update this installation directly to version {0}?\n\n{1}\n\nBackup is OFF. Game files may be changed or removed during downloading. If interrupted, select the same version and start again to finish.\n\nExisting files will be checked and matching chunks reused. Continue?",
+            ["NoBackupConfirmation"] = "Update this installation directly to version {0}?\n\n{1}\n\nBackup is OFF. Game files may be changed or removed during downloading. Earlier partial backups cannot safely undo this direct update. If interrupted, select the same version and start again to finish.\n\nExisting files will be checked and matching chunks reused. Continue?",
             ["DirectTargetCheck"] = "All target files will be checked; missing or different data will be downloaded. The maximum download is a full game copy.",
             ["DirectUpdateLog"] = "Backup is off. Updating the game directly and reusing existing data.",
             ["DirectInterrupted"] = "The direct update did not finish. Select the same target version and start again with backup off to finish it.",
@@ -684,11 +676,20 @@ public sealed partial class MainForm : Form
             ["Downpatch"] = "Downpatch",
             ["DownloadFolder"] = "Download Folder",
             ["PatchFilesFolder"] = "Patch Files Folder",
-            ["RequiredFieldsMissing"] = "* Required fields missing",
             ["RootNotSelected"] = "DOOM Eternal root folder has not been selected.",
             ["DownloadAllFilesStatus"] = "Download All Files mode",
             ["RootSelected"] = "Root selected. Installed version: {0}",
+            ["RequiredFieldsMissing"] = "* Required fields missing",
             ["Ready"] = "Ready",
+            ["ChooseFolder"] = "Choose folder",
+            ["RestoreHint"] = "Restores the backed-up game files from before the downpatch",
+            ["SettingsHint"] = "Settings",
+            ["ThemeHint"] = "Switch theme",
+            ["SnowOff"] = "Turn snow off",
+            ["SnowOn"] = "Turn snow on",
+            ["ShakeTree"] = "Shake the tree",
+            ["CancelAction"] = "Cancel",
+            ["CancellingAction"] = "Cancelling…",
             ["InvalidDoomRootFolderShort"] = "Invalid DOOM Eternal root folder.",
             ["RootSelectedButVersionNotDetected"] = "Root selected, but version was not detected.",
             ["OutputFolderDoesNotExist"] = "Output folder does not exist.",
@@ -706,12 +707,11 @@ public sealed partial class MainForm : Form
             ["GenerateFilelistFailed"] = "Failed to generate filelist: {0}",
             ["PatchFolderSameAsGame"] = "Patch files folder and DOOM Eternal folder cannot be the same folder.",
             ["DoomFolderInsidePatchFolder"] = "DOOM Eternal folder cannot be inside the patch files folder.",
-            ["DownloadFolderIsDoomRoot"] = "Download folder cannot be an existing DOOM Eternal root folder. Choose a separate empty folder.",
+            ["DownloadFolderIsDoomRoot"] = "Use an empty folder, the original folder for this standalone version, or a patch folder already prepared by this release.",
             ["DownloadFolderSameAsRoot"] = "Download folder cannot be the selected DOOM Eternal root folder.",
             ["DepotDownloaderPrepareFailed"] = "Failed to prepare DepotDownloader: {0}",
-            ["RequiredFieldsLog"] = "Complete all required fields before starting.",
             ["MissingGameVersion"] = "game version",
-            ["MissingSteamLogin"] = "Steam login",
+            ["MissingSteamLogin"] = "Steam account name",
             ["MissingSteamPassword"] = "Steam password",
             ["MissingDoomRoot"] = "DOOM Eternal root folder",
             ["MissingDownloadFolder"] = "download folder",
@@ -727,7 +727,7 @@ public sealed partial class MainForm : Form
             ["RestoreCheckingVersion"] = "Files restored; checking the installed version...",
             ["WaitForRestore"] = "Backup restoration is still running. Wait for it to finish before closing the application.",
             ["WaitBeforeClosing"] = "Please wait for preparation or cancellation and restoration to finish, then close the application.",
-            ["LegacyBackupWarning"] = "This is an older backup. Original files were restored, but files added by the old patcher cannot be identified or removed automatically.",
+            ["LegacyBackupWarning"] = "This older backup has no file-integrity or restore-order information. Use it only for the installation immediately after that downpatch. Backups without a manifest may also leave added files behind.",
             ["DepotFailed"] = "DepotDownloader failed. Exit code: {0}",
             ["OutputFolderEmptyAfterDownload"] = "DepotDownloader finished, but output folder is empty.",
             ["DownloadedExecutableMissing"] = "The selected game executable was not downloaded. The installation was not changed.",
@@ -796,7 +796,7 @@ public sealed partial class MainForm : Form
             ["ReuseVerifiedDownload"] = "Папка загрузки сохраняется. Нужные файлы будут проверены и использованы повторно; остальные файлы не будут применены.",
             ["DirectReuseHint"] = "Без бэкапа: проверка и обновление в папке игры.",
             ["DirectGameFolder"] = "Папка игры (обновление напрямую)",
-            ["NoBackupConfirmation"] = "Обновить эту установленную игру до версии {0} напрямую?\n\n{1}\n\nБэкап ВЫКЛЮЧЕН. Файлы игры могут меняться и удаляться уже во время загрузки. При прерывании выберите ту же версию и запустите снова для завершения.\n\nИмеющиеся файлы будут проверены, совпадающие части использованы повторно. Продолжить?",
+            ["NoBackupConfirmation"] = "Обновить эту установленную игру до версии {0} напрямую?\n\n{1}\n\nБэкап ВЫКЛЮЧЕН. Файлы игры могут меняться и удаляться уже во время загрузки. Ранее созданные частичные бэкапы не позволяют безопасно отменить такое обновление. При прерывании выберите ту же версию и запустите снова для завершения.\n\nИмеющиеся файлы будут проверены, совпадающие части использованы повторно. Продолжить?",
             ["DirectTargetCheck"] = "Будут проверены все файлы целевой версии и скачаны недостающие или отличающиеся данные. Максимальный объём — полная копия игры.",
             ["DirectUpdateLog"] = "Бэкап отключён. Обновление идёт прямо в папке игры с повторным использованием имеющихся данных.",
             ["DirectInterrupted"] = "Обновление напрямую не завершено. Выберите ту же версию и запустите снова с отключённым бэкапом для завершения.",
@@ -814,11 +814,20 @@ public sealed partial class MainForm : Form
             ["Downpatch"] = "Даунпатч",
             ["DownloadFolder"] = "Папка загрузки",
             ["PatchFilesFolder"] = "Папка патч-файлов",
-            ["RequiredFieldsMissing"] = "* Не заполнены обязательные поля",
             ["RootNotSelected"] = "Папка DOOM Eternal не выбрана.",
             ["DownloadAllFilesStatus"] = "Режим Download All Files: папка DOOM Eternal не нужна.",
             ["RootSelected"] = "Папка выбрана. Установленная версия: {0}",
+            ["RequiredFieldsMissing"] = "* Не заполнены обязательные поля",
             ["Ready"] = "Готово",
+            ["ChooseFolder"] = "Выбрать папку",
+            ["RestoreHint"] = "Восстановить файлы игры из резервной копии, созданной перед даунпатчем",
+            ["SettingsHint"] = "Настройки",
+            ["ThemeHint"] = "Сменить тему",
+            ["SnowOff"] = "Выключить снег",
+            ["SnowOn"] = "Включить снег",
+            ["ShakeTree"] = "Потрясти ёлочку",
+            ["CancelAction"] = "Отмена",
+            ["CancellingAction"] = "Отменяется…",
             ["InvalidDoomRootFolderShort"] = "Неверная папка DOOM Eternal.",
             ["RootSelectedButVersionNotDetected"] = "Папка выбрана, но версия не была определена.",
             ["OutputFolderDoesNotExist"] = "Папка вывода не существует.",
@@ -836,10 +845,9 @@ public sealed partial class MainForm : Form
             ["GenerateFilelistFailed"] = "Не удалось создать filelist: {0}",
             ["PatchFolderSameAsGame"] = "Папка патч-файлов и папка DOOM Eternal не могут быть одной и той же папкой.",
             ["DoomFolderInsidePatchFolder"] = "Папка DOOM Eternal не может находиться внутри папки патч-файлов.",
-            ["DownloadFolderIsDoomRoot"] = "Папка загрузки не может быть существующей папкой DOOM Eternal. Выберите отдельную пустую папку.",
+            ["DownloadFolderIsDoomRoot"] = "Выберите пустую папку, прежнюю папку полной загрузки этой версии или папку патчей, уже подготовленную этим выпуском.",
             ["DownloadFolderSameAsRoot"] = "Папка загрузки не может совпадать с выбранной папкой DOOM Eternal.",
             ["DepotDownloaderPrepareFailed"] = "Не удалось подготовить DepotDownloader: {0}",
-            ["RequiredFieldsLog"] = "Заполните все обязательные поля перед запуском.",
             ["MissingGameVersion"] = "версия игры",
             ["MissingSteamLogin"] = "логин Steam",
             ["MissingSteamPassword"] = "пароль Steam",
@@ -857,7 +865,7 @@ public sealed partial class MainForm : Form
             ["RestoreCheckingVersion"] = "Файлы восстановлены, проверяется версия игры...",
             ["WaitForRestore"] = "Восстановление бэкапа ещё идёт. Дождитесь его завершения перед закрытием программы.",
             ["WaitBeforeClosing"] = "Дождитесь завершения подготовки или отмены и восстановления файлов, затем закройте приложение.",
-            ["LegacyBackupWarning"] = "Это старый бэкап. Исходные файлы восстановлены, но определить и удалить файлы, добавленные старой версией патчера, автоматически невозможно.",
+            ["LegacyBackupWarning"] = "В этом старом бэкапе нет данных для проверки целостности и порядка восстановления. Используйте его только для установки сразу после соответствующего даунпатча. Бэкапы без манифеста также могут оставлять добавленные файлы.",
             ["DepotFailed"] = "DepotDownloader завершился с ошибкой. Код выхода: {0}",
             ["OutputFolderEmptyAfterDownload"] = "DepotDownloader завершился, но папка вывода пустая.",
             ["DownloadedExecutableMissing"] = "Исполняемый файл выбранной версии не был скачан. Установленная игра не изменена.",
@@ -904,7 +912,7 @@ public sealed partial class MainForm : Form
         {
             ["SelectGameFolder"] = "Seleccionar carpeta de DOOM Eternal",
             ["GameVersion"] = "Versión del juego *",
-            ["SteamUsername"] = "Usuario de Steam *",
+            ["SteamUsername"] = "Nombre de cuenta Steam *",
             ["SteamPassword"] = "Contraseña de Steam *",
             ["SettingsSaveFailed"] = "No se pudo guardar la configuración de la aplicación.",
             ["SteamGuardPrompt"] = "Introduzca el código de Steam Guard del correo o de la aplicación de autenticación. El código no se guardará.",
@@ -926,7 +934,7 @@ public sealed partial class MainForm : Form
             ["ReuseVerifiedDownload"] = "Se conserva la carpeta de descarga. Los archivos seleccionados se verificarán y reutilizarán; los demás no se aplicarán.",
             ["DirectReuseHint"] = "Sin copia: comprobar y actualizar el juego directamente.",
             ["DirectGameFolder"] = "Carpeta del juego (actualización directa)",
-            ["NoBackupConfirmation"] = "¿Actualizar esta instalación directamente a la versión {0}?\n\n{1}\n\nLa copia de seguridad está DESACTIVADA. Los archivos pueden cambiar o eliminarse durante la descarga. Si se interrumpe, elige la misma versión y vuelve a iniciar para terminar.\n\nSe comprobarán los archivos existentes y se reutilizarán las partes coincidentes. ¿Continuar?",
+            ["NoBackupConfirmation"] = "¿Actualizar esta instalación directamente a la versión {0}?\n\n{1}\n\nLa copia de seguridad está DESACTIVADA. Los archivos pueden cambiar o eliminarse durante la descarga. Las copias parciales anteriores no permiten deshacer esta actualización de forma segura. Si se interrumpe, elige la misma versión y vuelve a iniciar para terminar.\n\nSe comprobarán los archivos existentes y se reutilizarán las partes coincidentes. ¿Continuar?",
             ["DirectTargetCheck"] = "Se comprobarán todos los archivos de destino y se descargarán los datos que falten o difieran. El máximo es una copia completa del juego.",
             ["DirectUpdateLog"] = "Sin copia de seguridad. Actualizando el juego directamente y reutilizando datos existentes.",
             ["DirectInterrupted"] = "La actualización directa no terminó. Elige la misma versión y vuelve a iniciar sin copia para terminar.",
@@ -944,11 +952,20 @@ public sealed partial class MainForm : Form
             ["Downpatch"] = "Aplicar downgrade",
             ["DownloadFolder"] = "Carpeta de descarga",
             ["PatchFilesFolder"] = "Carpeta de archivos",
-            ["RequiredFieldsMissing"] = "* Faltan campos obligatorios",
             ["RootNotSelected"] = "No se ha seleccionado la carpeta raíz de DOOM Eternal.",
             ["DownloadAllFilesStatus"] = "Modo Download All Files: no se necesita la carpeta raíz de DOOM Eternal.",
             ["RootSelected"] = "Carpeta seleccionada. Versión instalada: {0}",
+            ["RequiredFieldsMissing"] = "* Faltan campos obligatorios",
             ["Ready"] = "Listo",
+            ["ChooseFolder"] = "Elegir carpeta",
+            ["RestoreHint"] = "Restaura los archivos del juego guardados antes de la reversión",
+            ["SettingsHint"] = "Ajustes",
+            ["ThemeHint"] = "Cambiar tema",
+            ["SnowOff"] = "Desactivar nieve",
+            ["SnowOn"] = "Activar nieve",
+            ["ShakeTree"] = "Agitar el árbol",
+            ["CancelAction"] = "Cancelar",
+            ["CancellingAction"] = "Cancelando…",
             ["InvalidDoomRootFolderShort"] = "Carpeta de DOOM Eternal no válida.",
             ["RootSelectedButVersionNotDetected"] = "Carpeta seleccionada, pero no se detectó la versión.",
             ["OutputFolderDoesNotExist"] = "La carpeta de salida no existe.",
@@ -966,12 +983,11 @@ public sealed partial class MainForm : Form
             ["GenerateFilelistFailed"] = "No se pudo generar el filelist: {0}",
             ["PatchFolderSameAsGame"] = "La carpeta de archivos del parche y la carpeta de DOOM Eternal no pueden ser la misma.",
             ["DoomFolderInsidePatchFolder"] = "La carpeta de DOOM Eternal no puede estar dentro de la carpeta de archivos del parche.",
-            ["DownloadFolderIsDoomRoot"] = "La carpeta de descarga no puede ser una carpeta existente de DOOM Eternal. Elige una carpeta separada y vacía.",
+            ["DownloadFolderIsDoomRoot"] = "Elige una carpeta vacía, la carpeta original de esta descarga completa o una carpeta de parches ya preparada por esta versión.",
             ["DownloadFolderSameAsRoot"] = "La carpeta de descarga no puede ser la carpeta seleccionada de DOOM Eternal.",
             ["DepotDownloaderPrepareFailed"] = "No se pudo preparar DepotDownloader: {0}",
-            ["RequiredFieldsLog"] = "Completa todos los campos obligatorios antes de empezar.",
             ["MissingGameVersion"] = "versión del juego",
-            ["MissingSteamLogin"] = "usuario de Steam",
+            ["MissingSteamLogin"] = "nombre de la cuenta de Steam",
             ["MissingSteamPassword"] = "contraseña de Steam",
             ["MissingDoomRoot"] = "carpeta de DOOM Eternal",
             ["MissingDownloadFolder"] = "carpeta de descarga",
@@ -987,7 +1003,7 @@ public sealed partial class MainForm : Form
             ["RestoreCheckingVersion"] = "Archivos restaurados; comprobando la versión...",
             ["WaitForRestore"] = "La restauración sigue en curso. Espere a que termine antes de cerrar la aplicación.",
             ["WaitBeforeClosing"] = "Espere a que termine la preparación o la cancelación y restauración antes de cerrar la aplicación.",
-            ["LegacyBackupWarning"] = "Esta copia es antigua. Se restauraron los archivos originales, pero no se pueden identificar ni eliminar automáticamente los archivos añadidos por el parcheador antiguo.",
+            ["LegacyBackupWarning"] = "Esta copia antigua no permite verificar la integridad ni el orden de restauración. Úsala solo sobre la instalación inmediatamente posterior a ese cambio de versión. Las copias sin manifiesto también pueden dejar archivos añadidos.",
             ["DepotFailed"] = "DepotDownloader falló. Código de salida: {0}",
             ["OutputFolderEmptyAfterDownload"] = "DepotDownloader terminó, pero la carpeta de salida está vacía.",
             ["DownloadedExecutableMissing"] = "No se descargó el ejecutable seleccionado. La instalación no cambió.",
