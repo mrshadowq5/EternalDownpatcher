@@ -61,8 +61,7 @@ internal sealed class SteamManifestCache
             Directory.CreateDirectory(staging);
             try
             {
-                // Every batch contains a depot only once: DepotDownloader reject
-                // duplicate depot IDs, even when paired with distinct manifests
+                // DepotDownloader accepts each depot only once per batch, even if we need two of its manifests
                 await _fetch(missing, staging, token);
                 foreach (ManifestRequest request in missing)
                 {
@@ -151,21 +150,21 @@ internal static class ManifestRollbackPlanner
         string[] requiredPaths, CancellationToken token = default)
     {
         Dictionary<string, ManifestFile> desired = Merge(target), current = source is null ? new(StringComparer.OrdinalIgnoreCase) : Merge(source);
+        HashSet<string> required = requiredPaths.Select(SteamManifestReader.NormalizePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         HashSet<string> selected = new(StringComparer.OrdinalIgnoreCase);
         foreach (ManifestFile file in desired.Values)
         {
             token.ThrowIfCancellationRequested();
-            bool changed = source is null || !current.TryGetValue(file.Path, out ManifestFile? old) || old.Size != file.Size || old.Sha1 != file.Sha1;
+            bool changed = required.Contains(file.Path) || source is null || !current.TryGetValue(file.Path, out ManifestFile? old) || old.Size != file.Size || old.Sha1 != file.Sha1;
             if (!changed && game is not null)
             {
                 string path = PathSafety.Resolve(game, file.Path);
-                changed = !File.Exists(path) || new FileInfo(path).Length != file.Size;
+                changed = !DownloadedPayload.Matches(path, file, token);
             }
             if (changed) selected.Add(file.Path);
         }
-        foreach (string required in requiredPaths)
+        foreach (string path in required)
         {
-            string path = SteamManifestReader.NormalizePath(required);
             if (!desired.ContainsKey(path)) throw new InvalidDataException($"Required file missing from target manifests: {path}");
             selected.Add(path);
         }
@@ -186,7 +185,7 @@ internal static class ManifestRollbackPlanner
                 string path = SteamManifestReader.NormalizePath(file.Path);
                 if (file.Size < 0 || file.Sha1.Length != 40 || file.Sha1.Any(character => !Uri.IsHexDigit(character)))
                     throw new InvalidDataException("Invalid manifest file identity.");
-                // Match DepotDownloader's last-depot-wins handling of shared paths
+                // When depots share a path, use the last depot just like DepotDownloader does
                 files[path] = file with { Path = path, Sha1 = file.Sha1.ToUpperInvariant() };
             }
         if (files.Count == 0) throw new InvalidDataException("The target manifests contain no files.");
