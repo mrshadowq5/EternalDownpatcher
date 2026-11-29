@@ -68,7 +68,8 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        DialogResult result = MessageBox.Show(this, $"Restore this backup into DOOM Eternal folder?\n\nBackup:\n{backupFolder}\n\nTarget:\n{targetFolder}" + (File.Exists(Path.Combine(backupFolder, PatchBackup.ManifestName)) ? "" : "\n\n" + L("LegacyBackupWarning")), "Restore backup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        bool legacy = PatchBackup.RequiresLegacyConfirmation(backupFolder);
+        DialogResult result = MessageBox.Show(this, $"Restore this backup into DOOM Eternal folder?\n\nBackup:\n{backupFolder}\n\nTarget:\n{targetFolder}" + (legacy ? "\n\n" + L("LegacyBackupWarning") : ""), "Restore backup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
         if (result != DialogResult.Yes)
         {
             WriteLog("Restore backup cancelled.");
@@ -77,7 +78,7 @@ public sealed partial class MainForm : Form
 
         try
         {
-            bool completeBackup = await RestoreBackupFilesAsync(backupFolder, targetFolder);
+            bool completeBackup = await RestoreBackupFilesAsync(backupFolder, targetFolder, allowLegacy: legacy);
             if (!completeBackup)
                 WriteLog(L("LegacyBackupWarning"));
             WriteLog("Backup restored successfully.");
@@ -89,13 +90,13 @@ public sealed partial class MainForm : Form
         }
     }
 
-    private async Task<bool> RestoreBackupFilesAsync(string backupFolder, string targetFolder)
+    private async Task<bool> RestoreBackupFilesAsync(string backupFolder, string targetFolder, bool allowLegacy = false)
     {
         if (_isRunning)
             throw new InvalidOperationException("Another operation is already running.");
 
         _versionDataCancellation?.Cancel();
-        // Create the UI handle before worker-thread diagnostics marshal back here.
+        // Create the window handle here so the restore worker can send updates to the UI thread
         _ = Handle;
         _isRestoringBackup = true;
         _doomRootFolder = targetFolder;
@@ -116,12 +117,11 @@ public sealed partial class MainForm : Form
         });
         try
         {
-            bool complete = await PatchBackup.RestoreAsync(backupFolder, targetFolder, progress);
+            bool complete = await PatchBackup.RestoreAsync(backupFolder, targetFolder, progress, allowLegacy);
             _gameFolderStatusLabel.Text = L("RestoreCheckingVersion");
-            // Queued progress from file copying must not overwrite the verification stage.
+            // Ignore late copy progress once the window starts showing verification
             reportFiles = false;
             _installedVersion = await Task.Run(() => DetectInstalledVersion(targetFolder));
-            GameDownloadOperation.ClearPending(targetFolder);
             return complete;
         }
         finally
@@ -134,51 +134,68 @@ public sealed partial class MainForm : Form
         }
     }
 
+    private bool UpdateRequiredFieldsStatus(bool logMissingFields = false)
+    {
+        bool downloadAllFiles = _downloadAllFilesRadioButton.Checked;
+        List<string> missingFields = [];
+        if (_versionComboBox.SelectedItem is null)
+        {
+            missingFields.Add("MissingGameVersion");
+        }
+
+        if (string.IsNullOrWhiteSpace(_steamUsernameTextBox.Text))
+        {
+            missingFields.Add("MissingSteamLogin");
+        }
+
+        if (string.IsNullOrWhiteSpace(_steamPasswordTextBox.Text))
+        {
+            missingFields.Add("MissingSteamPassword");
+        }
+
+        if (!downloadAllFiles && string.IsNullOrWhiteSpace(_doomRootFolder))
+        {
+            missingFields.Add("MissingDoomRoot");
+        }
+
+        if (!IsDirectUpdate && string.IsNullOrWhiteSpace(_downpatchFolderTextBox.Text))
+        {
+            missingFields.Add(downloadAllFiles ? "MissingDownloadFolder" : "MissingPatchFolder");
+        }
+
+        bool ready = missingFields.Count == 0;
+        _requiredFieldsLabel.Text = L(ready ? "Ready" : "RequiredFieldsMissing");
+        ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
+        if (!ready && logMissingFields)
+        {
+            string names = string.Join(", ", missingFields.Select(L));
+            WriteLog("ERROR: " + LF("MissingPrefix", names));
+        }
+        return ready;
+    }
+
     private async void StartButton_Click(object? sender, EventArgs e)
     {
         if (_isRunning)
+        {
+            if (!_isRestoringBackup && _operationCancellation is { IsCancellationRequested: false } operation)
+            {
+                operation.Cancel();
+                UpdateActionButton();
+                WriteLog("Cancelling operation.");
+            }
+            return;
+        }
+        SaveAccountName();
+        if (!UpdateRequiredFieldsStatus(logMissingFields: true))
         {
             return;
         }
 
         bool downloadAllFiles = _downloadAllFilesRadioButton.Checked;
         bool createBackup = _userSettings.CreateBackup;
-        bool directUpdate = !downloadAllFiles && !createBackup;
-        List<string> missingFields = [];
-        if (_versionComboBox.SelectedItem is null)
-        {
-            missingFields.Add(L("MissingGameVersion"));
-        }
-
-        if (string.IsNullOrWhiteSpace(_steamUsernameTextBox.Text))
-        {
-            missingFields.Add(L("MissingSteamLogin"));
-        }
-
-        if (string.IsNullOrWhiteSpace(_steamPasswordTextBox.Text))
-        {
-            missingFields.Add(L("MissingSteamPassword"));
-        }
-
-        if (!downloadAllFiles && string.IsNullOrWhiteSpace(_doomRootFolder))
-        {
-            missingFields.Add(L("MissingDoomRoot"));
-        }
-
-        if (!directUpdate && string.IsNullOrWhiteSpace(_downpatchFolderTextBox.Text))
-        {
-            missingFields.Add(downloadAllFiles ? L("MissingDownloadFolder") : L("MissingPatchFolder"));
-        }
-
-        if (missingFields.Count > 0)
-        {
-            _requiredFieldsLabel.Text = LF("MissingPrefix", string.Join(", ", missingFields));
-            ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
-            WriteLog($"ERROR: {L("RequiredFieldsLog")}");
-            return;
-        }
-
-        // Keep the active metadata unchanged through confirmations and downloads.
+        bool directUpdate = IsDirectUpdate;
+        // Keep the same version data from the confirmation prompt through the download
         _versionDataCancellation?.Cancel();
         DownpatchVersion? selectedVersion = GetSelectedVersion();
         if (selectedVersion is null)
@@ -196,7 +213,7 @@ public sealed partial class MainForm : Form
         string? fileListPath = null;
         if (!downloadAllFiles)
         {
-            // Steam or another tool may have changed the executable since folder selection.
+            // Check the executable again in case Steam or another tool updated it
             try
             {
                 _installedVersion = DetectInstalledVersion(_doomRootFolder!);
@@ -280,12 +297,6 @@ public sealed partial class MainForm : Form
         }
         else
         {
-            if (IsValidDoomRootFolder(outputFolder) && !GameDownloadOperation.CanResumeStandalone(outputFolder, selectedVersion.ManifestIds))
-            {
-                ShowErrorKey("DownloadFolderIsDoomRoot");
-                return;
-            }
-
             if (!string.IsNullOrWhiteSpace(_doomRootFolder) && AreSameDirectory(outputFolder, _doomRootFolder))
             {
                 ShowErrorKey("DownloadFolderSameAsRoot");
@@ -304,7 +315,22 @@ public sealed partial class MainForm : Form
             return;
         }
         if (reuseExistingOutput)
+        {
+            try
+            {
+                if (!GameDownloadOperation.CanUseOutput(outputFolder, selectedVersion.ManifestIds, downloadAllFiles))
+                {
+                    ShowErrorKey("DownloadFolderIsDoomRoot");
+                    return;
+                }
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+            {
+                ShowError(error.Message);
+                return;
+            }
             WriteLog(L("ReuseVerifiedDownload"));
+        }
 
         DialogResult result = MessageBox.Show(this, GetDownloadConfirmation(selectedVersion, downloadAllFiles, createBackup),
             downloadAllFiles ? "Download all files" : "Start downpatch", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
@@ -314,8 +340,6 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        _requiredFieldsLabel.Text = L("Ready");
-        ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
         _operationCancellation = new CancellationTokenSource();
         bool validateFiles = _validateFilesCheckBox.Checked || reuseExistingOutput;
         DownpatchVersion? sourceVersion = downloadAllFiles ? null : _installedVersion;
@@ -358,7 +382,7 @@ public sealed partial class MainForm : Form
                 WriteLog(LF("ManifestSelectionLog", selection.Files.Length, selection.TargetFiles.Length,
                     selection.SelectedBytes / 1_000_000_000d, selection.TargetBytes / 1_000_000_000d));
             }
-            catch (Exception error) when (!_operationCancellation.IsCancellationRequested &&
+            catch (Exception error) when (downloadAllFiles && !reuseExistingOutput && !_operationCancellation.IsCancellationRequested &&
                 error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
             {
                 WriteLog(LF("ManifestTargetFallback", error.Message));
@@ -368,7 +392,7 @@ public sealed partial class MainForm : Form
             if (!downloadAllFiles)
             {
                 fileListPath = Path.Combine(Path.GetTempPath(), "EternalDownpatcher-" + Guid.NewGuid().ToString("N") + ".filelist.txt");
-                await File.WriteAllLinesAsync(fileListPath, selection is null ? ["regex:.*"] : selection.Files,
+                await File.WriteAllLinesAsync(fileListPath, selection!.Files,
                     _operationCancellation.Token);
                 WriteLog($"Filelist: {fileListPath}");
             }
@@ -379,13 +403,17 @@ public sealed partial class MainForm : Form
             var plan = new GameDownloadPlan(downloadAllFiles, createBackup, validateFiles, outputFolder, doomRootFolder,
                 selectedVersion.ManifestIds, filesToApply);
             GameDownloadResult completed = await GameDownloadOperation.ExecuteAsync(plan,
-                (folder, verifyExisting, token) => RunDepotDownloaderAsync(depotDownloaderPath, DepotIds, selectedVersion.ManifestIds,
-                    fileListPath, !downloadAllFiles, verifyExisting, _steamUsernameTextBox.Text.Trim(),
-                    _steamPasswordTextBox.Text, rememberPassword: true, folder, token),
+                async (folder, verifyExisting, token) =>
+                {
+                    if (downloadAllFiles && selection is not null)
+                        await Task.Run(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection, VersionReceiptName, token), token);
+                    await RunDepotDownloaderAsync(depotDownloaderPath, DepotIds, selectedVersion.ManifestIds,
+                        fileListPath, !downloadAllFiles, verifyExisting, _steamUsernameTextBox.Text.Trim(),
+                        _steamPasswordTextBox.Text, rememberPassword: true, folder, token);
+                },
                 async (folder, token) =>
                 {
-                    // A successful downloader exit can still omit a depot. Resolve
-                    // all target metadata even when initial preparation fell back.
+                    // DepotDownloader can finish with a depot missing, so verification still needs all the target manifests
                     if (selection is null)
                     {
                         SteamManifest[] target = await manifests.SnapshotAsync(selectedVersion.ManifestIds, token);
@@ -393,8 +421,15 @@ public sealed partial class MainForm : Form
                     }
                     _gameFolderStatusLabel.Text = L("VerifyingDownload");
                     WriteLog(L("VerifyingDownload"));
-                    await Task.Run(() => DownloadedPayload.VerifyAsync(folder, selection, token,
-                        (count, total, path) => WriteLogThreadSafe(LF("VerifyDownloadFile", count, total, path))), token);
+                    Action<int, int, string> verificationProgress =
+                        (count, total, path) => WriteLogThreadSafe(LF("VerifyDownloadFile", count, total, path));
+                    await Task.Run(() => directUpdate || downloadAllFiles
+                        ? DownloadedPayload.VerifyInstallationAsync(folder, selection, token, verificationProgress)
+                        : DownloadedPayload.VerifyAsync(folder, selection, token, verificationProgress), token);
+                    if (downloadAllFiles)
+                        await Task.Run(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection, VersionReceiptName, token), token);
+                    else if (!directUpdate)
+                        await Task.Run(() => DownloadedPayload.VerifyRetainedAsync(doomRootFolder!, selection, token), token);
                     await Task.Run(() =>
                     {
                         string downloadedExe = Path.Combine(folder, "DOOMEternalx64vk.exe");
@@ -411,18 +446,10 @@ public sealed partial class MainForm : Form
                 }, WriteLogThreadSafe, count =>
                 {
                     if (count % 100 == 0) WriteLogThreadSafe($"Copied files: {count}");
-                }, _operationCancellation.Token, (_, token) =>
-                {
-                    token.ThrowIfCancellationRequested();
-                    // The verification callback resolved this set before writing a
-                    // receipt; only those verified paths may reach the game folder.
-                    string[] verified = selection?.Files ?? throw new InvalidOperationException("Target files were not verified.");
-                    return Task.FromResult(selectedVersion.BuildId is null ? verified : verified.Append(VersionReceiptName).ToArray());
-                });
+                }, _operationCancellation.Token);
             WriteLog("Download completed.");
             if (downloadAllFiles)
             {
-                EnsureSteamAppIdFile(outputFolder);
                 WriteLog("steam_appid.txt created.");
                 WriteLog("Download All Files completed successfully.");
                 MessageBox.Show(this, "Download All Files completed successfully.", "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -469,12 +496,6 @@ public sealed partial class MainForm : Form
         }
     }
 
-    private void CancelButton_Click(object? sender, EventArgs e)
-    {
-        _operationCancellation?.Cancel();
-        WriteLog("Cancelling operation.");
-    }
-
     private void SelectGameFolderButton_Click(object? sender, EventArgs e)
     {
         using FolderBrowserDialog dialog = new()
@@ -495,6 +516,7 @@ public sealed partial class MainForm : Form
             _gameFolderStatusLabel.Text = L("InvalidDoomRootFolderShort");
             ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
             RefreshDownpatchVersions();
+            UpdateRequiredFieldsStatus();
             WriteLog($"ERROR: {L("InvalidFolderNoExe")}");
             MessageBox.Show(this, L("InvalidFolderNoExe"), "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
@@ -601,8 +623,7 @@ public sealed partial class MainForm : Form
     private void SetRunningState(bool isRunning)
     {
         _isRunning = isRunning;
-        _startButton.Enabled = !isRunning && _versions.Count > 0;
-        _cancelButton.Enabled = isRunning && !_isRestoringBackup;
+        UpdateActionButton();
         _selectGameFolderButton.Enabled = !isRunning && !_downloadAllFilesRadioButton.Checked;
         _selectDownpatchFolderButton.Enabled = !isRunning;
         _versionComboBox.Enabled = !isRunning;
@@ -620,9 +641,14 @@ public sealed partial class MainForm : Form
 
     private void DownloadMode_CheckedChanged(object? sender, EventArgs e)
     {
-        if (_downloadAllFilesRadioButton.Checked)
+        bool standalone = _downloadAllFilesRadioButton.Checked;
+        if (_userSettings.DownloadAllFiles != standalone)
         {
-            _startButton.Text = L("Download");
+            _userSettings.DownloadAllFiles = standalone;
+            if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
+        }
+        if (standalone)
+        {
             _folderLabel.Text = L("DownloadFolder");
             _validateFilesCheckBox.Checked = false;
             _validateFilesCheckBox.Enabled = false;
@@ -633,7 +659,6 @@ public sealed partial class MainForm : Form
         }
         else
         {
-            _startButton.Text = L("Downpatch");
             _folderLabel.Text = L("PatchFilesFolder");
             _validateFilesCheckBox.Enabled = !_isRunning;
             _selectGameFolderButton.Enabled = !_isRunning;
@@ -678,7 +703,7 @@ public sealed partial class MainForm : Form
 
         if (_versions.Count > 0) return;
 
-        // The startup update can recover even if the bundled data folder is missing.
+        // The startup check can fetch the catalog if the bundled copy is missing
         _startButton.Enabled = false;
         WriteLog(L("VersionsJsonNotFound"));
     }
@@ -687,16 +712,14 @@ public sealed partial class MainForm : Form
     {
         string path = Path.Combine(folder, "versions.json");
         List<DownpatchVersion> versions = ReadVersionsJson(path);
-        // Several public builds share one EXE. Preserve every known depot snapshot,
-        // while allowing a catalog to rename a build without losing coverage.
+        // Several builds share an executable, so use their manifests to recognize them even after a rename
         HashSet<string> incomingSnapshots = versions.Select(version => string.Join(",", version.ManifestIds)).ToHashSet(StringComparer.Ordinal);
         if (_versions.Any(version => !incomingSnapshots.Contains(string.Join(",", version.ManifestIds))))
         {
             WriteLog(L("VersionDataOlder"));
             return false;
         }
-        // An older GitHub snapshot may know the same builds but omit verified
-        // rollback lists bundled with this binary. Retain those exact pairs.
+        // Keep verified rollback lists for matching builds when an older catalog leaves them out
         for (int index = 0; index < versions.Count; index++)
         {
             DownpatchVersion incoming = versions[index];
@@ -706,7 +729,7 @@ public sealed partial class MainForm : Form
                 if (!lists.Any(existing => existing.SourceManifestIds.SequenceEqual(list.SourceManifestIds))) lists.Add(list);
             versions[index] = incoming with
             {
-                // Older catalogs have no labels; keep the label for this exact snapshot.
+                // Reuse the known label when an older catalog leaves it blank
                 DisplayLabel = incoming.DisplayLabel ?? known?.DisplayLabel,
                 VerifiedRollbackFileLists = lists.ToArray()
             };
@@ -720,7 +743,6 @@ public sealed partial class MainForm : Form
             _installedVersion = DetectInstalledVersion(_doomRootFolder);
         RefreshDownpatchVersions();
         ApplyLanguage();
-        _startButton.Enabled = !_isRunning && _versions.Count > 0;
         WriteLog(LF("LoadedVersionsLog", _versions.Count));
         WriteLog(LF("VersionsSourceLog", path));
         return true;
@@ -736,7 +758,7 @@ public sealed partial class MainForm : Form
         try
         {
             string folder = await (refreshVersionData ?? DownloadVersionDataAsync)(cancellation.Token);
-            // Cancellation can race with a completed download queued on the UI thread.
+            // The request can be cancelled while its result waits on the UI thread
             if (cancellation.IsCancellationRequested || _isRunning || IsDisposed || Disposing)
                 return;
             if (ApplyVersionData(folder))
@@ -744,7 +766,7 @@ public sealed partial class MainForm : Form
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            // Starting a game operation or closing the window cancels only this check.
+            // Starting a download or closing the window ends this catalog check
         }
         catch (Exception exception)
         {
@@ -946,8 +968,7 @@ public sealed partial class MainForm : Form
         if (previous.Any(version => !snapshots.Contains(string.Join(",", version.ManifestIds))))
             throw new InvalidDataException("The downloaded catalog omits previously cached versions.");
 
-        // Preserve labels omitted by a legacy catalog on disk as well as in memory,
-        // including labels for versions that are not bundled with this executable.
+        // Copy known labels into the new catalog so they survive a restart, even for builds added after release
         JsonNode document = JsonNode.Parse(File.ReadAllText(incomingPath))!;
         JsonArray entries = document as JsonArray ?? document["versions"]!.AsArray();
         bool changed = false;
@@ -973,7 +994,7 @@ public sealed partial class MainForm : Form
             throw new InvalidDataException("Missing or oversized versions.json.");
         List<DownpatchVersion> versions = ReadVersionsJson(jsonPath, strict: true);
         IEnumerable<string> requiredLists = versions.Skip(1).Where(version => !version.RequiresCompleteFileList).Select(version => version.Name);
-        // 1.0 uses this additional list; there is deliberately no 1.0.txt.
+        // The launch version uses a separate rollback list
         if (versions.Any(version => version.Name == "1.0"))
             requiredLists = requiredLists.Append("1.1.0");
         foreach (string name in requiredLists.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -991,8 +1012,7 @@ public sealed partial class MainForm : Form
 
     private static void ValidateFileListPath(string file)
     {
-        // These are game-relative names in a text file, not paths to open in the cache.
-        // Check their syntax without probing the filesystem for every game file.
+        // These paths are relative to the game folder, so we can check their syntax without opening any game files
         string[] parts = file.Split(['/', '\\']);
         if (string.IsNullOrWhiteSpace(file) || Path.IsPathRooted(file) ||
             parts.Any(part => part is "" or "." or ".." || part.EndsWith(' ') || part.EndsWith('.') ||
@@ -1073,8 +1093,7 @@ public sealed partial class MainForm : Form
         if (candidates.Length <= 1)
             return candidates.SingleOrDefault();
 
-        // A receipt is written only after a successful Steam download. Its recorded
-        // files must still match, so a stale receipt cannot identify a changed copy.
+        // Trust a download receipt only while its recorded files still match the installation
         DownpatchVersion? receiptVersion = DetectReceiptVersion(doomRootFolder, candidates);
         if (receiptVersion is not null) return receiptVersion;
         Dictionary<string, string?> hashes = new(StringComparer.OrdinalIgnoreCase);
@@ -1151,7 +1170,7 @@ public sealed partial class MainForm : Form
             string text = File.ReadAllText(path);
             string installDir = Regex.Match(text, "\"installdir\"\\s+\"([^\"]+)\"").Groups[1].Value;
             if (!string.Equals(installDir, Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)), StringComparison.OrdinalIgnoreCase)) return null;
-            // Read only the InstalledDepots block, never shared, staged or download depots.
+            // Use InstalledDepots so staged downloads can't affect the detected version
             Match installed = Regex.Match(text, "\"InstalledDepots\"\\s*\\{(?<body>(?:[^{}]|\\{[^{}]*\\})*)\\}");
             if (!installed.Success) return null;
             Dictionary<string, string> manifests = Regex.Matches(installed.Groups["body"].Value,
@@ -1195,7 +1214,7 @@ public sealed partial class MainForm : Form
         if (FindVerifiedRollbackFileList(targetVersion) is VerifiedRollbackFileList verified)
         {
             string path = Path.Combine(GetAppWorkingFolder(), "filelist.txt");
-            // DepotDownloader normalizes manifest names to forward slashes.
+            // Write paths with forward slashes to match DepotDownloader
             File.WriteAllLines(path, verified.Files.OrderBy(file => file, StringComparer.OrdinalIgnoreCase)
                 .Select(file => "regex:^" + Regex.Escape(file.Replace('\\', '/')) + "$"));
             WriteLog(LF("VerifiedRollbackFiles", verified.Files.Length));
@@ -1373,7 +1392,7 @@ public sealed partial class MainForm : Form
     private sealed record ReceiptFile(string Path, long Size, string Sha256);
     private sealed record VersionReceipt(int FormatVersion, string[] ManifestIds, ReceiptFile[] Files);
     private sealed record VerifiedRollbackFileList(string[] SourceManifestIds, string[] Files);
-    // Name remains the catalog/filelist key; DisplayName is presentation only.
+    // Name identifies the build and its file list, while DisplayName is what the player sees
     private sealed record DownpatchVersion(string Name, string? DisplayLabel, string Size, string[] ManifestIds, bool RequiresCompleteFileList = false,
         string? BuildId = null, DetectionFile[]? DetectionFiles = null, VerifiedRollbackFileList[]? VerifiedRollbackFileLists = null)
     {
@@ -1416,24 +1435,6 @@ public sealed partial class MainForm : Form
     private static string GetDefaultPatchFilesFolder()
     {
         return Path.Combine(GetAppWorkingFolder(), "DOWNPATCH_FILES");
-    }
-
-    private static void ClearDirectory(string folder)
-    {
-        foreach (string file in Directory.EnumerateFiles(folder))
-        {
-            File.Delete(file);
-        }
-
-        foreach (string directory in Directory.EnumerateDirectories(folder))
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    private static void EnsureSteamAppIdFile(string folder)
-    {
-        File.WriteAllText(Path.Combine(folder, "steam_appid.txt"), "782330");
     }
 
     private static bool IsValidDoomRootFolder(string folder)
@@ -1491,14 +1492,14 @@ internal static class VersionDataCache
         }
         catch (Exception)
         {
-            // A missing, inaccessible or damaged cache must not prevent using bundled data.
+            // Fall back to the bundled catalog if the cache can't be read
             return null;
         }
     }
 
     internal static async Task<string> RefreshAsync(string cacheRoot, HttpClient client, CancellationToken cancellationToken)
     {
-        // One archive represents one repository snapshot, even if main changes during the download.
+        // Fetch one archive so every file comes from the same commit
         using HttpResponseMessage response = await client.GetAsync(ArchiveUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength > MaxArchiveBytes)
@@ -1533,7 +1534,7 @@ internal static class VersionDataCache
             {
                 if (entry.Length > MaxFileBytes)
                     throw new InvalidDataException($"Metadata file is too large: {entry.Name}");
-                // Only the approved basename is used; no archive paths are extracted.
+                // Use the checked file name and ignore the folders in the archive
                 using Stream input = entry.Open();
                 using FileStream output = new(Path.Combine(staging, entry.Name), FileMode.CreateNew, FileAccess.Write);
                 await CopyLimitedAsync(input, output, MaxFileBytes, cancellationToken).ConfigureAwait(false);
@@ -1543,7 +1544,7 @@ internal static class VersionDataCache
             string? current = FindCurrentFolder(cacheRoot);
             if (current is not null)
             {
-                // Validate against the saved catalog before publishing a new cache pointer.
+                // Compare the update with the saved catalog before switching to it
                 MainForm.PrepareVersionDataUpdate(staging, current);
                 if (Fingerprint(current).SequenceEqual(Fingerprint(staging)))
                     return current;
@@ -1556,7 +1557,7 @@ internal static class VersionDataCache
             await File.WriteAllTextAsync(pointerTemp, name, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             string pointer = PathSafety.Resolve(cacheRoot, "current.txt");
-            // Publish only after every required file has been downloaded and validated.
+            // Make the new catalog active once all its files have passed validation
             File.Move(pointerTemp, pointer, overwrite: true);
             uncommittedSnapshot = null;
             return snapshot;
