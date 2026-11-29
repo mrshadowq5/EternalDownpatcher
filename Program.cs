@@ -10,7 +10,7 @@ internal static class Program
         try
         {
             settings = UserSettingsStore.Load();
-            // The main window is created only after the required downloader is ready.
+            // Wait for DepotDownloader before opening the main window
             if (!DepotDownloaderStartup.Prepare(MainForm.GetAppWorkingFolder(), settings)) return;
         }
         catch (Exception error)
