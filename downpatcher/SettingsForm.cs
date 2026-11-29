@@ -51,6 +51,12 @@ public sealed class SettingsForm : Form
         _seasonOwner = seasonOwner;
         _darkMode = settings.DarkMode;
         _rememberAccountCheckBox.Checked = settings.RememberSteamAccount;
+        _rememberAccountCheckBox.Click += (_, _) =>
+        {
+            if (RememberSteamAccount)
+                MessageBox.Show(this, T("RememberAccountOnWarning"), T("RememberAccountWarningTitle"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        };
         CreateBackup = settings.CreateBackup;
         SelectedLanguage = string.IsNullOrWhiteSpace(settings.Language)
             ? "en"
@@ -253,12 +259,12 @@ public sealed class SettingsForm : Form
             BackColor = _panel
         };
         _rememberAccountCheckBox.Text = T("RememberAccount");
-        _rememberAccountCheckBox.SetBounds(20, 96, 400, 34);
-        note.SetBounds(20, 146, 400, 75);
+        note.SetBounds(20, 92, 400, 40);
+        _rememberAccountCheckBox.SetBounds(20, 140, 400, 34);
         _contentPanel.Controls.Add(heading);
         _contentPanel.Controls.Add(_createBackupCheckBox);
-        _contentPanel.Controls.Add(_rememberAccountCheckBox);
         _contentPanel.Controls.Add(note);
+        _contentPanel.Controls.Add(_rememberAccountCheckBox);
     }
 
     private void ShowInfoPage()
@@ -393,6 +399,8 @@ public sealed class SettingsForm : Form
             ["Cancel"] = "Cancel",
             ["ApplicationLanguage"] = "Application language",
             ["RememberAccount"] = "Remember Steam account name",
+            ["RememberAccountWarningTitle"] = "Before applying settings",
+            ["RememberAccountOnWarning"] = "If you share the app along with your settings.json file, the recipient can read your Steam account name.",
             ["DepotDownloaderVersion"] = "DepotDownloader version 1.2",
             ["HelpText"] = "If you run into a problem or a bug using Downpatcher, request help on MDSR Discord or ping/DM me if needed.",
             ["Contact"] = "mr.shadowq5 on discord if you need me."
@@ -403,12 +411,14 @@ public sealed class SettingsForm : Form
             ["Settings"] = "Настройки",
             ["Downpatcher"] = "Даунпатчер",
             ["DownpatchSettings"] = "Даунпатч установленной игры",
-            ["BackupSettingsNote"] = "Для режима «Даунпатч».\nПрерванную загрузку нужно продолжить до той же версии", // Я бы назвал этот режим «Откат»
+            ["BackupSettingsNote"] = "Для режима Даунпатч.\nПрерванную загрузку нужно продолжить до той же версии",
             ["Appearance"] = "Оформление",
             ["Info"] = "Инфо",
             ["Cancel"] = "Отмена",
             ["ApplicationLanguage"] = "Язык приложения",
             ["RememberAccount"] = "Запоминать логин Steam",
+            ["RememberAccountWarningTitle"] = "на свой страх и риск",
+            ["RememberAccountOnWarning"] = "Если отправить программу вместе со своим файлом settings.json, получатель сможет прочитать ваш логин Steam.",
             ["DepotDownloaderVersion"] = "Версия DepotDownloader: 1.2",
             ["HelpText"] = "Если у вас возникла проблема или вы столкнулись с багом, напишите в Modern DOOM Speedrunning Discord или пинганите/напишите мне в лс.",
             ["Contact"] = "Связаться со мной: mr.shadowq5 в Дискорде. Меня нет в МАКС."
@@ -425,6 +435,8 @@ public sealed class SettingsForm : Form
             ["Cancel"] = "Cancelar",
             ["ApplicationLanguage"] = "Idioma de la aplicación",
             ["RememberAccount"] = "Recordar el nombre de la cuenta de Steam",
+            ["RememberAccountWarningTitle"] = "WARNINGGG",
+            ["RememberAccountOnWarning"] = "Si envías el programa junto con tu archivo settings.json, quien lo reciba podrá ver tu nombre de cuenta de Steam.",
             ["DepotDownloaderVersion"] = "Versión de DepotDownloader: 1.2",
             ["HelpText"] = "Si tienes un problema con EternalDownpatcher, pide ayuda en el Discord de Modern DOOM Speedrunning)",
             ["Contact"] = "Contacto: mr.shadowq5 en Discord"
