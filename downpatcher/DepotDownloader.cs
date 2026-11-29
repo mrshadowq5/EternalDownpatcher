@@ -76,7 +76,7 @@ internal static class DepotDownloaderSetup
 
     internal static string? FindInstalled(string root, string? baseDirectory = null)
     {
-        // Prefer the managed installation after upgrading a legacy standalone executable.
+        // Use the managed copy first if the old standalone copy is still around
         string[] candidates = [Path.Combine(root, "DepotDownloader", "DepotDownloader.exe"),
             Path.Combine(root, "DepotDownloader.exe"), Path.Combine(root, "DepotDownloader-2.4.6", "DepotDownloader.exe"),
             Path.Combine(baseDirectory ?? root, "DepotDownloader", "DepotDownloader.exe"),
@@ -87,7 +87,7 @@ internal static class DepotDownloaderSetup
     internal static async Task<DepotDownloaderRelease> GetLatestReleaseAsync(HttpClient client,
         bool includeNotes, CancellationToken cancellationToken)
     {
-        // GitHub's release pages and Atom feed do not use the REST API quota.
+        // Use the release page and feed to avoid spending the GitHub API quota
         using HttpResponseMessage response = await client.GetAsync(RepositoryUrl + "/releases/latest",
             HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
@@ -131,7 +131,7 @@ internal static class DepotDownloaderSetup
         catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
             error is HttpRequestException or XmlException or InvalidDataException)
         {
-            // The release link still gives access to the full notes if the feed is unavailable.
+            // The release link still works if we can't load the notes
         }
         return release;
     }
@@ -223,7 +223,7 @@ internal static class DepotDownloaderSetup
             string marker = JsonSerializer.Serialize(new InstalledRelease(release.Tag, HashExecutable(executables[0])));
             await File.WriteAllTextAsync(Path.Combine(payload, MarkerName), marker, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            // Commit only a complete installation. A failed replacement restores the previous directory.
+            // Keep the old folder until the new downloader is in place so we can put it back if needed
             bool movedPrevious = Directory.Exists(target);
             if (movedPrevious) Directory.Move(target, backup);
             try { Directory.Move(payload, target); }
@@ -385,7 +385,7 @@ public sealed partial class MainForm : Form
         {
             string? current = FindDepotDownloaderPath();
             string? installed = current is null ? null : DepotDownloaderSetup.GetInstalledVersion(current);
-            // Another app instance or a manual update may have installed this release already.
+            // Check again in case another copy of the app or the user already installed the update
             if (!DepotDownloaderSetup.HasUpdate(installed, release)) return;
             using DepotDownloaderUpdateForm prompt = new(_userSettings.Language, _isDarkTheme, installed, release);
             if (prompt.ShowDialog(this) != DialogResult.OK) return;
@@ -429,13 +429,14 @@ internal sealed class DepotDownloaderProgressForm : Form
         MinimizeBox = false;
         ClientSize = new Size(460, 145);
         Font = new Font("Segoe UI", 9F);
-        BackColor = dark ? Color.FromArgb(31, 34, 40) : Color.FromArgb(245, 247, 250);
-        ForeColor = dark ? Color.WhiteSmoke : Color.FromArgb(25, 28, 33);
+        var palette = MainForm.GetThemePalette(dark);
+        BackColor = dark ? Color.FromArgb(31, 34, 40) : palette.FormBack;
+        ForeColor = dark ? Color.WhiteSmoke : palette.TextColor;
         Label status = new() { Text = T("DepotDownloading"), ForeColor = ForeColor };
         status.SetBounds(16, 16, 428, 35);
         ProgressBar bar = new() { Style = ProgressBarStyle.Marquee };
         bar.SetBounds(16, 57, 428, 20);
-        Button cancel = new() { Text = T("SteamGuardCancel"), BackColor = BackColor, ForeColor = ForeColor, FlatStyle = FlatStyle.Flat };
+        Button cancel = new() { Text = T("SteamGuardCancel"), BackColor = dark ? BackColor : palette.ButtonBack, ForeColor = ForeColor, FlatStyle = FlatStyle.Flat };
         cancel.SetBounds(344, 96, 100, 30);
         void Cancel()
         {
@@ -483,8 +484,9 @@ internal sealed class DepotDownloaderUpdateForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         Font = new Font("Segoe UI", 9F);
-        BackColor = dark ? Color.FromArgb(31, 34, 40) : Color.FromArgb(245, 247, 250);
-        ForeColor = dark ? Color.WhiteSmoke : Color.FromArgb(25, 28, 33);
+        var palette = MainForm.GetThemePalette(dark);
+        BackColor = dark ? Color.FromArgb(31, 34, 40) : palette.FormBack;
+        ForeColor = dark ? Color.WhiteSmoke : palette.TextColor;
         Label title = new() { Text = release.Name, Font = new Font(Font, FontStyle.Bold), ForeColor = ForeColor,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         title.SetBounds(16, 16, 538, 27);
@@ -494,14 +496,14 @@ internal sealed class DepotDownloaderUpdateForm : Form
         details.SetBounds(16, 50, 538, 67);
         TextBox notes = new() { Text = string.IsNullOrWhiteSpace(release.Notes) ? T("DepotUpdateNoNotes") :
                 release.Notes.Replace("\n", Environment.NewLine), Multiline = true, ReadOnly = true,
-            ScrollBars = ScrollBars.Vertical, BackColor = dark ? Color.FromArgb(21, 23, 28) : Color.White,
+            ScrollBars = ScrollBars.Vertical, BackColor = dark ? Color.FromArgb(21, 23, 28) : palette.InputBack,
             ForeColor = ForeColor, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
         notes.SetBounds(16, 125, 538, 240);
         Label action = new() { Text = T("DepotUpdateAction"), ForeColor = ForeColor,
             Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
         action.SetBounds(16, 375, 538, 34);
         LinkLabel link = new() { Text = T("DepotUpdateRelease"), AutoSize = true,
-            LinkColor = dark ? Color.FromArgb(100, 190, 255) : Color.FromArgb(0, 90, 170),
+            LinkColor = dark ? Color.FromArgb(100, 190, 255) : palette.AccentColor,
             Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
         link.SetBounds(16, 420, 260, 24);
         link.LinkClicked += (_, _) => Process.Start(new ProcessStartInfo(release.ReleaseUrl) { UseShellExecute = true });
@@ -511,7 +513,7 @@ internal sealed class DepotDownloaderUpdateForm : Form
         ignore.SetBounds(454, 413, 100, 30);
         foreach (Button button in new[] { ok, ignore })
         {
-            button.BackColor = BackColor;
+            button.BackColor = dark ? BackColor : palette.ButtonBack;
             button.ForeColor = ForeColor;
             button.FlatStyle = FlatStyle.Flat;
             button.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
@@ -558,7 +560,7 @@ internal static class DepotDownloadCommand
         info.ArgumentList.Add("16");
         info.ArgumentList.Add("-app");
         info.ArgumentList.Add("782330");
-        // DepotDownloader pairs each depot with the manifest at the same index.
+        // Keep the depots and manifests in matching order
         info.ArgumentList.Add("-depot");
         foreach (int depotId in depotIds)
             info.ArgumentList.Add(depotId.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -728,7 +730,7 @@ internal static class DepotDownloaderRunner
         }
         catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            // The process may already have exited between the check and Kill.
+            // The downloader can exit just before we try to stop it
         }
     }
 
