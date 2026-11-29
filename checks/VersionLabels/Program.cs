@@ -15,6 +15,21 @@ internal static class Checks
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--fixture-auth"])
+        {
+            Console.Write("Enter account password for test: ");
+            Console.Out.Flush();
+            string? password = Console.ReadLine();
+            Console.Error.Write("STEAM GUARD! Please enter the auth code sent to the email at tester@example.invalid: ");
+            Console.Error.Flush();
+            string? emailCode = Console.ReadLine();
+            Console.Error.Write("STEAM GUARD! Please enter your 2-factor auth code from your authenticator app: ");
+            Console.Error.Flush();
+            string? deviceCode = Console.ReadLine();
+            Console.Error.WriteLine($"test echo [{password}] [{emailCode}] [{deviceCode}]");
+            Environment.ExitCode = 17;
+            return;
+        }
         string root = Path.GetFullPath(args.Length > 0 ? args[0] : ".");
         Environment.CurrentDirectory = root;
         string data = Path.Combine(root, "data");
@@ -24,55 +39,55 @@ internal static class Checks
         var catalog = JsonNode.Parse(File.ReadAllText(Path.Combine(data, "versions.json")))!;
         var entries = catalog["versions"]!.AsArray();
         var versions = (IList)Call(null, "ReadVersionsJson", Path.Combine(data, "versions.json"), true)!;
-        Assert(versions.Count == entries.Count, "All catalog snapshots load");
+        Assert(versions.Count == entries.Count, "The version count doesn't match the catalog");
 
         using MainForm form = (MainForm)Activator.CreateInstance(typeof(MainForm), Hidden, null,
             [new UserSettings(), (Func<UserSettings, bool>)(_ => true)], null)!;
         var loaded = Field<IList>(form, "_versions");
         loaded.Clear();
-        Assert((bool)Call(form, "ApplyVersionData", data)!, "Catalog applies");
+        Assert((bool)Call(form, "ApplyVersionData", data)!, "The app could not load the test catalog");
         var combo = Field<ComboBox>(form, "_versionComboBox");
         var fullDownload = Field<RadioButton>(form, "_downloadAllFilesRadioButton");
         fullDownload.Checked = true;
-        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "Name") == "1.1", "Default selection remains 1.1");
+        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "Name") == "1.1", "Expected version 1.1 to be selected on startup");
         for (int i = 0; i < entries.Count; i++)
         {
             combo.SelectedIndex = i;
             object selected = Call(form, "GetSelectedVersion")!;
             string name = entries[i]!["name"]!.GetValue<string>();
             string label = entries[i]!["displayName"]?.GetValue<string>() ?? name;
-            Assert(Value<string>(selected, "Name") == name, "Selection identity: " + name);
-            Assert(selected.ToString() == label, "Visible label: " + name);
+            Assert(Value<string>(selected, "Name") == name, "The list selected the wrong build for " + name);
+            Assert(selected.ToString() == label, "The list showed the wrong name for " + name);
             Assert(Value<string[]>(selected, "ManifestIds").SequenceEqual(
-                entries[i]!["manifestIds"]!.AsArray().Select(x => x!.GetValue<string>().Trim())), "Selection manifests: " + name);
+                entries[i]!["manifestIds"]!.AsArray().Select(x => x!.GetValue<string>().Trim())), "The list selected the wrong Steam manifests for " + name);
         }
         Assert(loaded.Cast<object>().Select(v => Value<string>(v, "DisplayName")).Distinct().Count() == entries.Count,
-            "Every displayed label is unique");
+            "Two builds have the same name in the version list");
         object last = combo.SelectedItem!;
         string lastName = Value<string>(last, "Name");
         string lastLabel = Value<string>(last, "DisplayName");
 
-        // A catalog refresh can replace every record and change a label; selection must follow the stable key.
+        // Renaming a build in the catalog should keep that build selected
         catalog["versions"]!.AsArray().Last()!["displayName"] = "6.66 Rev 3.2 (Build 25216728) updated";
         string renamedFolder = WriteCatalog(scratch, "renamed", catalog);
-        Assert((bool)Call(form, "ApplyVersionData", renamedFolder)!, "Renamed catalog applies");
-        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "Name") == lastName, "Selection survives label changes");
-        Assert(combo.Text.EndsWith("updated"), "Refreshed label reaches the combo box");
-        Assert(Field<ToolTip>(form, "_versionToolTip").GetToolTip(combo) == combo.Text, "Tooltip shows the complete label");
+        Assert((bool)Call(form, "ApplyVersionData", renamedFolder)!, "The app rejected a catalog with a renamed build");
+        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "Name") == lastName, "Renaming the build changed the selected version");
+        Assert(combo.Text.EndsWith("updated"), "The version list still shows the old build name");
+        Assert(Field<ToolTip>(form, "_versionToolTip").GetToolTip(combo) == combo.Text, "The tooltip doesn't match the full version name");
         Call(form, "ApplyVersionData", data);
 
-        // Old clients/catalogs use only name. New builds retain known labels for identical manifests.
+        // An older catalog can leave out the labels for builds we already know
         foreach (JsonNode? entry in catalog["versions"]!.AsArray()) entry!.AsObject().Remove("displayName");
         string legacy = WriteCatalog(scratch, "legacy", catalog);
         var legacyVersions = (IList)Call(null, "ReadVersionsJson", Path.Combine(legacy, "versions.json"), true)!;
         Assert(legacyVersions.Cast<object>().All(v => Value<string>(v, "DisplayName") == Value<string>(v, "Name")),
-            "Catalogs without displayName still parse");
+            "A build without displayName should display its name");
         Call(form, "ApplyVersionData", legacy);
-        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "DisplayName") == lastLabel, "Old remote catalog does not erase known labels");
+        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "DisplayName") == lastLabel, "An older catalog cleared the name of a known build");
 
-        // Receipt resolution must distinguish all three builds even though they share one game EXE.
+        // The receipt tells these three builds apart even though they share an executable
         var buildVersions = loaded.Cast<object>().Where(v => Value<string>(v, "Name").StartsWith("Build ")).ToArray();
-        Assert(buildVersions.Length == 3, "Three distinct late builds remain");
+        Assert(buildVersions.Length == 3, "Expected three separate Build entries in the catalog");
         var candidates = Array.CreateInstance(last.GetType(), buildVersions.Length);
         for (int i = 0; i < buildVersions.Length; i++) candidates.SetValue(buildVersions[i], i);
         string fakeGame = Path.Combine(scratch, "game");
@@ -83,18 +98,18 @@ internal static class Checks
         {
             Call(null, "SaveVersionReceipt", fakeGame, build, CancellationToken.None);
             object found = Call(null, "DetectReceiptVersion", fakeGame, candidates)!;
-            Assert(Value<string>(found, "Name") == Value<string>(build, "Name"), "Receipt resolves " + Value<string>(build, "Name"));
+            Assert(Value<string>(found, "Name") == Value<string>(build, "Name"), "The download receipt identified the wrong build for " + Value<string>(build, "Name"));
         }
 
-        // Display labels never become file paths or alter downpatch ordering.
+        // Changing a label should leave the file list and the order of builds alone
         Call(form, "ApplyVersionData", data);
         string fileList = (string)Call(form, "FindRawFileListPath", "6.66.4")!;
-        Assert(Path.GetFileName(fileList) == "6.66.4.txt", "Rev 3.1 retains the original filelist");
+        Assert(Path.GetFileName(fileList) == "6.66.4.txt", "Rev 3.1 no longer uses its original file list");
         typeof(MainForm).GetField("_installedVersion", Hidden)!.SetValue(form, loaded[loaded.Count - 1]);
         fullDownload.Checked = false;
         Call(form, "RefreshDownpatchVersions");
-        Assert(combo.Items.Count == entries.Count - 1, "Only older snapshots appear in downpatch mode");
-        Assert(combo.Items.Cast<object>().All(v => Value<string>(v, "Name") != lastName), "Installed snapshot stays excluded");
+        Assert(combo.Items.Count == entries.Count - 1, "The Downpatch list has the wrong number of older versions");
+        Assert(combo.Items.Cast<object>().All(v => Value<string>(v, "Name") != lastName), "Downpatch mode offered the version already installed");
 
         var invalid = JsonNode.Parse(File.ReadAllText(Path.Combine(data, "versions.json")))!;
         invalid["versions"]![0]!["displayName"] = invalid["versions"]![1]!["name"]!.GetValue<string>();
@@ -104,7 +119,12 @@ internal static class Checks
         invalid["versions"]![0]!["displayName"] = " ";
         RejectCatalog(scratch, "blank", invalid);
         CheckCatalogUpdates(data, scratch);
-        Console.WriteLine($"PASS: {_assertions} assertions; labels, new versions, archive updates, restart, filelists and build receipts verified.");
+        CheckModePersistence(scratch);
+        CheckRequiredFields(scratch);
+        CheckActionAndSeason();
+        CheckAccountPreference(scratch);
+        CheckDownloaderErrorsAndLog();
+        Console.WriteLine($"PASS: {_assertions} catalog and app checks passed");
     }
 
     private static string WriteCatalog(string scratch, string name, JsonNode catalog)
@@ -120,15 +140,15 @@ internal static class Checks
         string folder = WriteCatalog(scratch, name, catalog);
         try { Call(null, "ReadVersionsJson", Path.Combine(folder, "versions.json"), true); }
         catch (InvalidDataException) { _assertions++; return; }
-        throw new Exception("Invalid catalog was accepted: " + name);
+        throw new Exception("The app loaded an invalid catalog: " + name);
     }
 
-    private static object? Call(MainForm? form, string name, params object?[] args)
+    private static object? Call(object? form, string name, params object?[] args)
     {
-        try { return typeof(MainForm).GetMethod(name, Hidden)!.Invoke(form, args); }
+        try { return (form?.GetType() ?? typeof(MainForm)).GetMethod(name, Hidden)!.Invoke(form, args); }
         catch (TargetInvocationException error) when (error.InnerException is not null) { throw error.InnerException; }
     }
-    private static T Field<T>(MainForm form, string name) => (T)typeof(MainForm).GetField(name, Hidden)!.GetValue(form)!;
+    private static T Field<T>(object form, string name) => (T)form.GetType().GetField(name, Hidden)!.GetValue(form)!;
     private static T Value<T>(object item, string name) => (T)item.GetType().GetProperty(name)!.GetValue(item)!;
     private static void Assert(bool condition, string message)
     {
@@ -138,13 +158,250 @@ internal static class Checks
 
     private static readonly Type CacheType = typeof(MainForm).Assembly.GetType("EternalDownpatcher.WinForms.VersionDataCache")!;
 
+    private static void CheckActionAndSeason()
+    {
+        using MainForm form = NewCheckForm();
+        var start = Field<Button>(form, "_startButton");
+        var mode = Field<RadioButton>(form, "_patchExistingRadioButton");
+        var tokenField = typeof(MainForm).GetField("_operationCancellation", Hidden)!;
+        foreach (bool patch in new[] { false, true })
+        {
+            mode.Checked = patch;
+            using var cancellation = new CancellationTokenSource();
+            tokenField.SetValue(form, cancellation);
+            Call(form, "SetRunningState", true);
+            Call(form, "ApplyLanguage");
+            Assert(start.Text == "Cancel" && start.Enabled && start.BackColor.R > start.BackColor.B,
+                "Refreshing the window changed the red Cancel button during a download");
+            Call(form, "StartButton_Click", start, EventArgs.Empty);
+            Assert(cancellation.IsCancellationRequested && !start.Enabled, "Clicking Cancel did not request cancellation exactly once");
+            tokenField.SetValue(form, null);
+            Call(form, "SetRunningState", false);
+            Assert(start.Enabled && start.Text == (patch ? "Downpatch" : "Download"), "The start button did not return to its original state after cleanup");
+        }
+        typeof(MainForm).GetField("_isRestoringBackup", Hidden)!.SetValue(form, true);
+        Call(form, "SetRunningState", true);
+        Assert(!start.Enabled, "The start button was enabled during a backup restore");
+        typeof(MainForm).GetField("_isRestoringBackup", Hidden)!.SetValue(form, false);
+        Call(form, "SetRunningState", false);
+
+        var preferences = Field<UserSettings>(form, "_userSettings");
+        using var dialog = (SettingsForm)Activator.CreateInstance(typeof(SettingsForm), Hidden, null, [preferences, form], null)!;
+        Assert(Field<string>(dialog, "_currentPage") == "downpatch", "Settings opened on the wrong tab");
+        Call(dialog, "ShowInfoPage");
+        var title = Field<Label>(form, "_infoVersion");
+        string version = "EternalDownpatcher " + typeof(MainForm).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+        string spookTitle = version + " (I will eat you)";
+        string festiveTitle = version + " (festive!)";
+        void SetDate(int year, int month, int day) => Call(form, "RefreshSeason", new DateTime(year, month, day));
+
+        SetDate(2026, 10, 2);
+        Assert(title.Text == version, "Expected the app name and version without a seasonal caption on October 2");
+        SetDate(2026, 10, 3);
+        Assert(title.Text == spookTitle && !Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
+            "Expected the Spook caption with no snow animation on October 3");
+        Call(dialog, "ShowInfoPage");
+        title = Field<Label>(form, "_infoVersion");
+        Assert(title.Text == spookTitle, "Reopening Info lost the Spook caption");
+        SetDate(2026, 11, 7);
+        Assert(title.Text == spookTitle, "The Spook caption disappeared before November 7 was over");
+        SetDate(2026, 11, 8);
+        Assert(title.Text == version, "The Spook caption was still showing on November 8");
+        SetDate(2026, 12, 14);
+        Assert(title.Text == version, "The winter caption appeared before December 15");
+        SetDate(2026, 12, 15);
+        Assert(title.Text == festiveTitle && preferences.ShowSeasonalSnow && Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
+            "Expected the festive caption and snow to start on December 15");
+        SetDate(2027, 1, 7);
+        Assert(title.Text == festiveTitle, "The festive caption disappeared before January 7 was over");
+        var snow = Field<Button>(form, "_snowButton");
+        void Click(Button button) => typeof(Button).GetMethod("OnClick", Hidden)!.Invoke(button, [EventArgs.Empty]);
+        Click(snow);
+        Assert(!preferences.ShowSeasonalSnow && !Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
+            "Clicking the snowflake did not turn the snow off");
+        var tree = Field<Button>(form, "_tree");
+        Click(tree);
+        Call(tree, "Advance", 0.016);
+        Assert(Math.Abs(Field<double>(tree, "_angle")) > 0 && !preferences.ShowSeasonalSnow,
+            "The tree didn't move when clicked with snow turned off");
+        for (int i = 0; i < 200; i++) Call(tree, "Advance", 0.016);
+        Assert(Field<double>(tree, "_angle") == 0, "The tree didn't settle back upright");
+        Click(snow);
+        SetDate(2027, 1, 8);
+        Assert(title.Text == version && !Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
+            "The caption or snow animation was still active on January 8");
+        SetDate(2027, 10, 3);
+        Assert(title.Text == spookTitle, "The Spook caption was missing the following October");
+        SetDate(2027, 12, 15);
+        Assert(title.Text == festiveTitle, "The festive caption was missing the following December");
+    }
+
+    private static void CheckAccountPreference(string scratch)
+    {
+        string path = Path.Combine(scratch, "account-preference.json");
+        File.WriteAllText(path, """{"RememberLogin":true,"SteamLogin":"legacy","SteamPassword":"legacy-secret"}""");
+        var load = typeof(UserSettingsStore).GetMethod("Load", Hidden, null, [typeof(string)], null)!;
+        var save = typeof(UserSettingsStore).GetMethod("Save", Hidden, null, [typeof(UserSettings), typeof(string)], null)!;
+        UserSettings Load() => (UserSettings)load.Invoke(null, [path])!;
+        bool Save(UserSettings s) => (bool)save.Invoke(null, [s, path])!;
+        MainForm Open() => (MainForm)Activator.CreateInstance(typeof(MainForm), Hidden, null, [Load(), (Func<UserSettings, bool>)Save], null)!;
+        using (var first = Open())
+        {
+            var account = Field<TextBox>(first, "_steamUsernameTextBox");
+            Assert(account.TextLength == 0 && !Load().RememberSteamAccount && !File.ReadAllText(path).Contains("legacy"),
+                "Old settings filled in the account name, enabled remembering it, or kept old credentials");
+            account.Text = "fixture-account";
+            Field<TextBox>(first, "_steamPasswordTextBox").Text = "fixture-secret";
+            using var settings = new SettingsForm(Load());
+            var remember = Field<CheckBox>(settings, "_rememberAccountCheckBox");
+            remember.Checked = true;
+            Assert(!Load().RememberSteamAccount, "Enabling the option wrote to settings before OK");
+            Call(settings, "ShowInfoPage");
+            Call(settings, "ShowDownpatchPage");
+            Assert(settings.RememberSteamAccount, "Switching tabs lost the selected account preference");
+            Call(first, "ApplySettings", settings);
+            account.Text = "renamed-account";
+            Call(first, "SaveAccountName");
+            Assert(Load().SteamAccountName == "renamed-account" && !File.ReadAllText(path).Contains("fixture-secret"),
+                "Expected the saved name to change and the password to stay out of settings");
+        }
+        using var next = Open();
+        Assert(Field<TextBox>(next, "_steamUsernameTextBox").Text == "renamed-account" && Field<TextBox>(next, "_steamPasswordTextBox").TextLength == 0,
+            "After restart, expected the saved account name and an empty password field");
+        using var options = new SettingsForm(Load());
+        Field<CheckBox>(options, "_rememberAccountCheckBox").Checked = false;
+        Assert(Load().SteamAccountName == "renamed-account", "The saved name was cleared before OK");
+        Call(next, "ApplySettings", options);
+        Assert(!Load().RememberSteamAccount && !File.ReadAllText(path).Contains("renamed-account"), "Turning off Remember Steam account name left the name in settings");
+    }
+
+    private static void CheckModePersistence(string scratch)
+    {
+        string path = Path.Combine(scratch, "mode-settings.json");
+        File.WriteAllText(path, """{"CreateBackup":false,"Language":"ru"}""");
+        var load = typeof(UserSettingsStore).GetMethod("Load", Hidden, null, [typeof(string)], null)!;
+        var save = typeof(UserSettingsStore).GetMethod("Save", Hidden, null, [typeof(UserSettings), typeof(string)], null)!;
+        UserSettings Load() => (UserSettings)load.Invoke(null, [path])!;
+        int writes = 0;
+        bool Save(UserSettings settings) { writes++; return (bool)save.Invoke(null, [settings, path])!; }
+        MainForm Open() => (MainForm)Activator.CreateInstance(typeof(MainForm), Hidden, null, [Load(), (Func<UserSettings, bool>)Save], null)!;
+        using (MainForm first = Open())
+        {
+            Assert(Field<RadioButton>(first, "_downloadAllFilesRadioButton").Checked && writes == 0,
+                "An older settings file should open in Download All Files with no save on startup");
+            Field<RadioButton>(first, "_patchExistingRadioButton").Checked = true;
+            Assert(writes == 1 && !Load().DownloadAllFiles, "Switching to Downpatch did not save that mode exactly once");
+        }
+        using (MainForm next = Open())
+        {
+            Assert(Field<RadioButton>(next, "_patchExistingRadioButton").Checked && writes == 1,
+                "Expected Downpatch to reopen without another settings save");
+            Field<RadioButton>(next, "_downloadAllFilesRadioButton").Checked = true;
+        }
+        using MainForm last = Open();
+        Assert(Field<RadioButton>(last, "_downloadAllFilesRadioButton").Checked && writes == 2,
+            "The second restart lost the choice of Download All Files");
+        Assert(!Load().CreateBackup && Load().Language == "ru", "Saving the download mode changed another preference");
+    }
+
+    private static void CheckRequiredFields(string scratch)
+    {
+        using MainForm form = NewCheckForm();
+        var username = Field<TextBox>(form, "_steamUsernameTextBox");
+        var password = Field<TextBox>(form, "_steamPasswordTextBox");
+        var output = Field<TextBox>(form, "_downpatchFolderTextBox");
+        var version = Field<ComboBox>(form, "_versionComboBox");
+        var status = Field<Label>(form, "_requiredFieldsLabel");
+        var settings = Field<UserSettings>(form, "_userSettings");
+
+        const string warning = "* Required fields missing";
+        var log = Field<TextBox>(form, "_consoleBox");
+        string SubmitIncompleteForm()
+        {
+            int previousLength = log.TextLength;
+            Call(form, "StartButton_Click", null, EventArgs.Empty);
+            return log.Text[previousLength..].TrimEnd();
+        }
+
+        Assert(status.Text == warning, "The required-fields warning was missing on startup");
+        string startupLog = log.Text;
+        username.Text = "fixture-user";
+        Assert(status.Text == warning, "The warning disappeared before a password was entered");
+        password.Text = "  ";
+        Assert(status.Text == warning, "The form accepted a field containing only spaces");
+        Assert(log.Text == startupLog, "Typing in the form added a validation message to the log");
+        Assert(SubmitIncompleteForm().EndsWith("* Missing: Steam password") && !log.Text.Contains(username.Text),
+            "Submitting the form should log the missing field without printing the account name");
+        password.Text = "fixture-password";
+        Assert(status.Text == "Ready", "The download still showed a warning after both Steam fields were filled in");
+        version.SelectedIndex = -1;
+        Assert(status.Text == warning, "Clearing the game version did not bring back the warning");
+        version.SelectedIndex = 0;
+        output.Clear();
+        Assert(status.Text == warning, "Clearing the download folder did not bring back the warning");
+        settings.Language = "ru";
+        Call(form, "ApplyLanguage");
+        Assert(status.Text == "* Не заполнены обязательные поля", "The required-fields warning did not switch to Russian");
+        output.Text = scratch;
+        Assert(status.Text == "Готово", "Putting the folder back did not mark the form ready");
+        settings.Language = "es";
+        Call(form, "ApplyLanguage");
+        Assert(status.Text == "Listo", "The ready message did not switch to Spanish");
+        password.Clear();
+        Assert(status.Text == "* Faltan campos obligatorios", "Clearing the password did not show the warning in Spanish");
+        password.Text = "fixture-password";
+        settings.Language = "en";
+        Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
+        Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder"),
+            "Downpatch should ask for the game folder after the Steam fields are filled in");
+        output.Clear();
+        Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("DOOM Eternal root folder, patch files folder"),
+            "A patch with backups should ask for both the game and patch folders");
+        settings.CreateBackup = false;
+        Call(form, "ApplyLanguage");
+        Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder"),
+            "A direct update should ask for just the missing game folder");
+        Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
+        Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: download folder"),
+            "Switching back to Download All Files should ask for a download folder");
+    }
+
+    private static void CheckDownloaderErrorsAndLog()
+    {
+        const string password = "fixture-pass-134";
+        const string emailCode = "G134X", deviceCode = "G134Y";
+        var assembly = typeof(MainForm).Assembly;
+        var create = assembly.GetType("EternalDownpatcher.WinForms.DepotDownloadCommand")!.GetMethod("Create")!;
+        var start = (System.Diagnostics.ProcessStartInfo)create.Invoke(null, [Environment.ProcessPath!, new[] { 782332 },
+            new[] { "1" }, null, true, "fixture", true, Environment.CurrentDirectory, false])!;
+        Assert(!start.UseShellExecute && !start.ArgumentList.Contains("-password") && start.RedirectStandardInput,
+            "Expected the downloader to take the password through standard input");
+        start.ArgumentList.Clear();
+        if (string.Equals(Path.GetFileNameWithoutExtension(start.FileName), "dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(Checks).Assembly.Location);
+        start.ArgumentList.Add("--fixture-auth");
+        var run = assembly.GetType("EternalDownpatcher.WinForms.DepotDownloaderRunner")!.GetMethod("RunAsync")!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var answers = new Queue<string>([emailCode, deviceCode]);
+        Func<CancellationToken, Task<string?>> input = _ => Task.FromResult<string?>(answers.Dequeue());
+        var job = (Task<int>)run.Invoke(null, [start, password, input, (Action<string>)log.Enqueue, timeout.Token])!;
+        Assert(job.GetAwaiter().GetResult() == 17, "Expected the downloader's exit code 17");
+        string text = string.Join("\n", log);
+        Assert(answers.Count == 0, "The runner missed a Steam Guard prompt without a trailing newline");
+        Assert(text.Contains("test echo [[redacted]] [[redacted]] [[redacted]]", StringComparison.Ordinal) &&
+            !text.Contains(password, StringComparison.Ordinal) && !text.Contains(emailCode, StringComparison.Ordinal) &&
+            !text.Contains(deviceCode, StringComparison.Ordinal),
+            "Expected the log to redact the echoed password and both Steam Guard codes");
+    }
+
     private static void CheckCatalogUpdates(string data, string scratch)
     {
         string cache = Path.Combine(scratch, "archive-cache");
         JsonNode baseline = JsonNode.Parse(File.ReadAllText(Path.Combine(data, "versions.json")))!;
         int originalCount = baseline["versions"]!.AsArray().Count;
         string current = DownloadCatalog(cache, data, baseline.ToJsonString());
-        Assert(CurrentCache(cache) == current, "A downloaded archive becomes the active cache");
+        Assert(CurrentCache(cache) == current, "The app didn't switch to the downloaded catalog");
 
         using MainForm form = NewCheckForm();
         Field<IList>(form, "_versions").Clear();
@@ -153,7 +410,7 @@ internal static class Checks
         Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
         combo.SelectedItem = combo.Items.Cast<object>().Single(v => Value<string>(v, "Name") == "Build 24785517");
 
-        // Synthetic future data: no Steam downloads and no real catalog modifications.
+        // Add a made-up build to a copy of the catalog for this test
         JsonNode extended = baseline.DeepClone();
         var future = new JsonObject
         {
@@ -167,32 +424,32 @@ internal static class Checks
         };
         extended["versions"]!.AsArray().Add(future);
         current = DownloadCatalog(cache, data, extended.ToJsonString());
-        Assert((bool)Call(form, "ApplyVersionData", current)!, "A new Build entry applies without a new executable");
-        Assert(combo.Items.Count == originalCount + 1, "New Build appears in the list");
-        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "Name") == "Build 24785517", "Adding a version preserves selection");
+        Assert((bool)Call(form, "ApplyVersionData", current)!, "The app rejected a catalog that added a Build entry");
+        Assert(combo.Items.Count == originalCount + 1, "The new Build entry is missing from the list");
+        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "Name") == "Build 24785517", "Adding a version changed the current selection");
         combo.SelectedIndex = combo.Items.Count - 1;
-        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "BuildId") == "99900001", "New label selects the correct Build ID");
+        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "BuildId") == "99900001", "The new label selected the wrong Build ID");
         Assert(Value<string[]>(Call(form, "GetSelectedVersion")!, "ManifestIds").SequenceEqual(
-            future["manifestIds"]!.AsArray().Select(x => x!.GetValue<string>())), "New label selects all eight correct manifests");
+            future["manifestIds"]!.AsArray().Select(x => x!.GetValue<string>())), "The new label selected the wrong set of Steam manifests");
 
         future["displayName"] = "Renamed future revision";
         current = DownloadCatalog(cache, data, extended.ToJsonString());
         Call(form, "ApplyVersionData", current);
-        Assert(combo.Text == "Renamed future revision", "Renaming through the downloaded archive updates the UI");
-        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "Name") == "Build 99900001", "Renaming preserves the selected Build identity");
+        Assert(combo.Text == "Renamed future revision", "The renamed build didn't appear in the version list");
+        Assert(Value<string>(Call(form, "GetSelectedVersion")!, "Name") == "Build 99900001", "Renaming the build changed its selected ID");
         Assert(Value<string[]>(Call(form, "GetSelectedVersion")!, "ManifestIds").SequenceEqual(
-            future["manifestIds"]!.AsArray().Select(x => x!.GetValue<string>())), "Renaming preserves its manifests");
+            future["manifestIds"]!.AsArray().Select(x => x!.GetValue<string>())), "Renaming the build changed its Steam manifests");
         using (MainForm restarted = NewCheckForm())
         {
             Field<IList>(restarted, "_versions").Clear();
             Call(restarted, "ApplyVersionData", data);
             Call(restarted, "ApplyVersionData", CurrentCache(cache));
             var reloaded = Field<IList>(restarted, "_versions");
-            Assert(reloaded.Count == originalCount + 1, "New version survives reload from disk");
-            Assert(Value<string>(reloaded[reloaded.Count - 1]!, "DisplayName") == "Renamed future revision", "Renamed label survives reload from disk");
+            Assert(reloaded.Count == originalCount + 1, "Reloading the catalog lost the new version");
+            Assert(Value<string>(reloaded[reloaded.Count - 1]!, "DisplayName") == "Renamed future revision", "Reloading the catalog brought back the old build name");
         }
 
-        // Numeric keys with incremental lists need their matching .txt in the same archive.
+        // A numbered build with an incremental file list needs that list in the archive
         JsonNode numeric = future.DeepClone();
         numeric["name"] = "7.0";
         numeric["displayName"] = "7.0 test release";
@@ -202,16 +459,16 @@ internal static class Checks
         numeric["manifestIds"] = new JsonArray(Enumerable.Range(0, 8)
             .Select(i => (JsonNode?)JsonValue.Create((910000000000000000L + i).ToString())).ToArray());
         extended["versions"]!.AsArray().Add(numeric);
-        RejectArchive(cache, data, extended.ToJsonString(), null, "A missing new filelist is rejected");
+        RejectArchive(cache, data, extended.ToJsonString(), null, "The app accepted a new version with a missing file list");
         var extra = new Dictionary<string, string> { ["7.0.txt"] = "DOOMEternalx64vk.exe\n" };
         current = DownloadCatalog(cache, data, extended.ToJsonString(), extra);
-        Assert((bool)Call(form, "ApplyVersionData", current)!, "A new numeric version and its filelist apply together");
-        Assert(combo.Items.Count == originalCount + 2, "Both new snapshots remain selectable");
-        Assert(File.ReadAllText((string)Call(form, "FindRawFileListPath", "7.0")!) == extra["7.0.txt"], "New version resolves its own filelist");
+        Assert((bool)Call(form, "ApplyVersionData", current)!, "The app failed to load the new numbered version with its file list");
+        Assert(combo.Items.Count == originalCount + 2, "The version list is missing one of the two new builds");
+        Assert(File.ReadAllText((string)Call(form, "FindRawFileListPath", "7.0")!) == extra["7.0.txt"], "The new version points to the wrong file list");
         combo.SelectedIndex = combo.Items.Count - 1;
         Assert(Value<string[]>(Call(form, "GetSelectedVersion")!, "ManifestIds").SequenceEqual(
-            numeric["manifestIds"]!.AsArray().Select(x => x!.GetValue<string>())), "Numeric version selects its own manifests");
-        Assert(DownloadCatalog(cache, data, extended.ToJsonString(), extra) == current, "Unchanged archives reuse the current snapshot");
+            numeric["manifestIds"]!.AsArray().Select(x => x!.GetValue<string>())), "Selecting the numbered version returned the wrong manifests");
+        Assert(DownloadCatalog(cache, data, extended.ToJsonString(), extra) == current, "An unchanged archive replaced the cached catalog");
 
         JsonNode unlabeled = extended.DeepClone();
         foreach (JsonNode? entry in unlabeled["versions"]!.AsArray()) entry!.AsObject().Remove("displayName");
@@ -224,7 +481,7 @@ internal static class Checks
             object futureAfterRestart = Field<IList>(restarted, "_versions").Cast<object>()
                 .Single(v => Value<string>(v, "Name") == "Build 99900001");
             Assert(Value<string>(futureAfterRestart, "DisplayName") == "Renamed future revision",
-                "A legacy catalog cannot erase a downloaded version label after restart");
+                "The older catalog erased a downloaded label after restart");
         }
 
         future["displayName"] = "Build 99900001";
@@ -232,38 +489,38 @@ internal static class Checks
         Call(form, "ApplyVersionData", current);
         object explicitlyReset = Field<IList>(form, "_versions").Cast<object>()
             .Single(v => Value<string>(v, "Name") == "Build 99900001");
-        Assert(Value<string>(explicitlyReset, "DisplayName") == "Build 99900001", "An explicit label overrides a preserved label");
+        Assert(Value<string>(explicitlyReset, "DisplayName") == "Build 99900001", "The app kept the cached label after the catalog supplied a new one");
         future["displayName"] = "Renamed future revision";
         current = DownloadCatalog(cache, data, extended.ToJsonString(), extra);
         Call(form, "ApplyVersionData", current);
 
         JsonNode invalid = extended.DeepClone();
         invalid["versions"]!.AsArray().Last()!["displayName"] = "Renamed future revision";
-        RejectArchive(cache, data, invalid.ToJsonString(), extra, "Duplicate labels do not replace the cache");
+        RejectArchive(cache, data, invalid.ToJsonString(), extra, "A catalog with duplicate names replaced the cached copy");
         invalid = extended.DeepClone();
         invalid["versions"]!.AsArray().Last()!["manifestIds"]!.AsArray().RemoveAt(0);
-        RejectArchive(cache, data, invalid.ToJsonString(), extra, "Incomplete manifests do not replace the cache");
-        RejectArchive(cache, data, "{ invalid JSON", extra, "Malformed JSON does not replace the cache");
+        RejectArchive(cache, data, invalid.ToJsonString(), extra, "A catalog with missing manifest IDs replaced the cached copy");
+        RejectArchive(cache, data, "{ invalid JSON", extra, "Invalid JSON replaced the cached catalog");
         using (var offline = new HttpClient(new ArchiveHandler([], HttpStatusCode.ServiceUnavailable)))
         {
             bool failed = false;
             try { RefreshCache(cache, offline, CancellationToken.None); }
             catch (HttpRequestException) { failed = true; }
-            Assert(failed && CurrentCache(cache) == current, "A network failure preserves the cached catalog");
+            Assert(failed && CurrentCache(cache) == current, "A network error changed the cached catalog");
         }
         using (var client = new HttpClient(new ArchiveHandler(Archive(data, extended.ToJsonString(), extra))))
         {
             bool cancelled = false;
             try { RefreshCache(cache, client, new CancellationToken(true)); }
             catch (OperationCanceledException) { cancelled = true; }
-            Assert(cancelled && CurrentCache(cache) == current, "Cancellation preserves the cached catalog");
+            Assert(cancelled && CurrentCache(cache) == current, "Cancelling the update changed the cached catalog");
         }
 
-        // Regression: the UI must not reject a stale catalog after the cache pointer has already been overwritten.
-        RejectArchive(cache, data, baseline.ToJsonString(), null, "An older archive cannot discard newly added versions from disk");
-        Assert((bool)Call(form, "ApplyVersionData", CurrentCache(cache))!, "The current cache still contains every known snapshot");
-        Assert(Field<IList>(form, "_versions").Count == originalCount + 2, "Both additions survive a stale update attempt");
-        Assert(!Directory.EnumerateDirectories(cache, "staging-*").Any(), "Completed and rejected updates leave no staging folders");
+        // Reject the older catalog while the cache still points to the newer one
+        RejectArchive(cache, data, baseline.ToJsonString(), null, "An older archive replaced newer versions on disk");
+        Assert((bool)Call(form, "ApplyVersionData", CurrentCache(cache))!, "The cached catalog has the wrong number of builds");
+        Assert(Field<IList>(form, "_versions").Count == originalCount + 2, "Trying an older update made one of the two new builds disappear");
+        Assert(!Directory.EnumerateDirectories(cache, "staging-*").Any(), "An update left a temporary staging folder behind");
     }
 
     private static MainForm NewCheckForm() => (MainForm)Activator.CreateInstance(typeof(MainForm), Hidden, null,
