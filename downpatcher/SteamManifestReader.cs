@@ -8,8 +8,7 @@ internal sealed record ManifestFile(string Path, long Size, string Sha1);
 internal sealed record ManifestRequest(int DepotId, string ManifestId);
 internal sealed record SteamManifest(int DepotId, string ManifestId, ManifestFile[] Files);
 
-// SteamKit's protobuf manifest envelope, with only file identity fields decoded
-// Chunk payloads are skipped, DepotDownloader remains responsible for downloading
+// Read just the file details from SteamKit manifests and leave chunk downloads to DepotDownloader
 internal static class SteamManifestReader
 {
     internal const int MaxBytes = 64 * 1024 * 1024;
