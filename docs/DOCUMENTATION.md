@@ -1,141 +1,62 @@
-# EternalDownpatcher User guide or something
+# How to download or downpatch DOOM Eternal
 
-[English](DOCUMENTATION.md) · [Русский](ru/DOCUMENTATION-RU.md) · [Español](es/DOCUMENTATION-ES.md)
+[English](DOCUMENTATION.md) · [Русский](ru/DOCUMENTATION-RU.md) · [Español](es/DOCUMENTATION-ES.md) · [Project README](../README.md)
 
-[EternalDownpatcher](../README.md) · Steam
-
-## Contents
-
-- [Choose your installation](#start)
-- [Downpatch an installation](#existing)
-- [Download a separate copy](#separate)
-- [Sign-in and download options](#steam)
-- [Restore files or get help](#support)
+[Choose a mode](#start) · [Download a separate copy](#separate) · [Downpatch an installation](#existing) · [Steam sign-in](#steam) · [Restore files and get help](#support)
 
 <a id="start"></a>
 
-## Choose your installation
+## Choose a mode
 
-At startup, `DOWNPATCH_FILES` is created if missing; existing contents are preserved. If DepotDownloader is missing, a progress window installs it from GitHub before the main window opens. You can cancel startup or retry a failed installation. After the main window opens, it checks for DepotDownloader updates in the background. The update window shows versions, the publication date, release notes, and a release link. **OK** downloads and installs the update. **Ignore** or closing the window defers the reminder until the next launch; it repeats until updated. Updates wait for active game operations to finish. If a check fails, the installed downloader remains usable.
+To try an older version and keep playing your current one, choose **Download All Files**. You'll get a second copy in its own folder. To change the version of a game you already have installed, choose **Downpatch**. The first launch starts in Download All Files mode. After that, the app remembers which mode you used last.
 
-Select either Download All Files or Downpatch directly. Download All Files is selected by default; Validate files is a separate option for Downpatch.
+You'll need an internet connection, a Steam account that owns DOOM Eternal and disk space for the download. Before patching an installation, close the game, let Steam finish any updates and leave room for a backup.
 
-### Separate copy · Download All Files
-
-Downloads every file for the selected version into a separate folder. Your selected installation stays unchanged, and an existing game folder is not required. Use this when you want to keep the current version or its version cannot be detected.
-
-### Existing installation · Downpatch
-
-Downloads the files needed to downgrade a recognized installation, then applies them automatically. Select the folder containing `DOOMEternalx64vk.exe` and an older target version. Replaced files are backed up first.
-
-> **Choose an empty output folder**
->
-> Use a dedicated folder for downloaded files, such as `DOWNPATCH_FILES`. If it is not empty, the program asks to delete its contents before continuing. Do not keep personal files there or select the game folder, the application folder itself, or a drive root.
-
-### Before you start
-
-Close DOOM Eternal and let Steam finish any updates. Have enough space for downloaded files and, when patching an installation, the backup. You need an internet connection and a Steam account that owns the game.
-
-<a id="existing"></a>
-
-## Downpatch an installation
-
-Select Downpatch. This mode changes the game folder you select.
-
-### 1 · Select the game and target version
-
-Click Select DOOM Eternal Folder and choose the folder containing `DOOMEternalx64vk.exe`. Wait for version detection, then choose an older Game Version. If the version is not recognized, use Download All Files to obtain a separate copy instead.
-
-### 2 · Prepare the download
-
-Enter your Steam login and password. Choose an empty Patch Files Folder outside the game folder; neither folder may be inside the other. The default output is `DOWNPATCH_FILES`. Steam sign-in details are used for the current session only. Validate files is available in this mode.
-
-### 3 · Start and follow Steam prompts
-
-Click Downpatch and review the confirmations. DepotDownloader is prepared during startup. Enter an email or authenticator code when the Steam Guard window appears, or approve a mobile sign-in if Steam requests it. All eight depots use one downloader process and one shared Steam session.
-
-### 4 · Wait for automatic patching
-
-After all downloads finish, the program checks the downloaded EXE and confirms that the source version has not changed. It creates a backup, then copies the patch files into the selected installation. No manual file copying is needed. Wait for the success message.
-
-> **Keep the complete backup**
->
-> The backup is created inside the game folder as `EternalDownpatcher_Backup_…`. Keep the entire folder for Restore Backup. It contains the replaced game files and a record of files added by the patch; it is not a backup of your saves or Steam profile.
+On startup, EternalDownpatcher creates the `DOWNPATCH_FILES` folder if it's missing. It uses DepotDownloader to fetch game files and installs it from GitHub if needed. You can cancel setup or retry a failed download. Later, if there's a downloader update, the app shows the versions, release date, notes and a link to the release. Choose **OK** to install it. **Ignore** or closing the window puts it off until the next launch. If you're downloading the game, the prompt waits until you're done. If the update check fails, you can keep using the installed downloader.
 
 <a id="separate"></a>
 
 ## Download a separate copy
 
-Select Download All Files. You can select any version listed by the program.
+1. Choose **Download All Files** and pick a **Game Version**. This works even if you haven't installed the game yet.
+2. Choose an empty **Download Folder** for this copy. Enter your Steam account name and password, click **Download** and complete any Steam Guard prompt.
+3. Wait for the completion message. The app checks the downloaded files against the selected version and creates `steam_appid.txt`.
+4. Keep Steam running and signed in to the account that owns the game. Run `DOOMEternalx64vk.exe` from the download folder. You can also add that executable to your Steam library as a non-Steam game.
 
-### 1 · Select Download All Files
+To resume an interrupted download, pick **the same version and the same folder**. If the log names an unexpected file, move that file somewhere you want to keep it, or start in another empty folder.
 
-The start button changes to Download. Selecting an installed game folder is disabled because it is not needed. Choose the Game Version you want to download.
+<a id="existing"></a>
 
-### 2 · Choose a folder and sign in
+## Downpatch an installation
 
-Choose a separate, empty Download Folder with enough free space for the full game. Enter your Steam login and password. Click Download, review the confirmations, and complete any Steam Guard prompts.
+1. Choose **Downpatch**, click **Select game folder** and open the folder containing `DOOMEternalx64vk.exe`. Once the app recognizes the installed version, pick an older one from the list.
+2. **Settings → Downpatcher → Create backup** is on by default. For your first patch with 1.3.4, choose an empty **Patch Files Folder**, such as `DOWNPATCH_FILES`. Keep the game and patch folders separate, with neither inside the other. You can reuse a patch folder prepared by 1.3.4 for later versions. If the app declines an old folder that already contains files, pick a fresh one.
+3. Enter your Steam account name and password. Click **Downpatch**, check the details and confirm. The app verifies the download and the installed version, backs up the files it's about to replace and applies the patch. Wait for the completion message.
 
-### 3 · Wait for the success message
+Turning off **Create backup** makes the downloader write directly to the game folder. If that update stops partway through, run it again with the same target version and backups still off. Once a direct update finishes, Restore Backup can no longer use backups made before that update.
 
-The program downloads the game files for the selected version, checks the downloaded EXE, and creates `steam_appid.txt` automatically. The files stay in your Download Folder and are not copied into the selected installation.
-
-### 4 · Launch your copy
-
-The game executable is `DOOMEternalx64vk.exe` in the Download Folder. You can add it to Steam as a Non-Steam Game. Keep Steam running and signed in to the account that owns DOOM Eternal.
-
-> **A separate folder is still required**
->
-> Do not select an existing game installation as the Download Folder. If the folder contains files, confirming the clear-folder prompt deletes those contents. Cancel stops the current operation; a partial download is not a ready-to-play copy.
+**Validate files** asks DepotDownloader to run an extra check, which can take longer. It stays on for direct updates. In Download All Files mode the checkbox is disabled. During a download or patch, the main button turns red and changes to **Cancel**. After clicking it, wait for the log to confirm cancellation.
 
 <a id="steam"></a>
 
-## Sign-in and download options
+## Sign in to Steam
 
-Both Steam Login and Steam Password are required before starting either mode.
+Both modes use the account name you type when signing in to Steam. Your public profile name may be different. If Steam Guard sends an email or authenticator code, enter it in the window that opens. If Steam asks for mobile approval, confirm the sign-in in the Steam app. All eight game depots use the same DepotDownloader session.
 
-### Steam Login and Steam Guard
-
-Use your Steam account login, not your public profile display name. DepotDownloader performs the sign-in. When it asks for an email or authenticator code, the program opens a Steam Guard window. Mobile approval may need to be completed in the Steam app.
-
-### Steam sign-in data
-
-EternalDownpatcher does not save or restore your Steam login or password. Enter them again after restarting the program. Old saved sign-in fields are removed from the settings file on startup; language, theme and backup preferences are retained. DepotDownloader manages its own session data separately, and this change does not revoke existing Steam sessions. You may need to complete Steam Guard again for a new download.
-
-### Validate files
-
-Enables additional file validation by DepotDownloader when downpatching an existing installation. It can increase the time required. The checkbox is cleared and disabled in Download All Files mode.
-
-### Log and cancellation
-
-The log shows the current download and any errors. Passwords and entered Steam Guard codes are redacted, but logs can still contain your Steam login and local folder paths. Review the text before sharing it. Cancel requests cancellation of the current download or patch operation.
+To fill in your account name on startup, open **Settings → Downpatcher**, turn on **Remember Steam account name** and click **OK**. To clear it, turn the option off and click **OK** again. Enter your password each session. When upgrading from an older release, the app clears obsolete sign-in fields from its settings and keeps your language, theme and backup choices. DepotDownloader manages its own Steam session. Steam Guard may ask you to sign in again on a later download.
 
 <a id="support"></a>
 
-## Restore files or get help
+## Restore a backup
 
-Keep the error text and the complete backup folder when troubleshooting.
+Close the game and click **Restore Backup**. Choose the game folder if prompted, then select the whole `EternalDownpatcher_Backup_…` folder and check both paths before confirming. If you've patched several times, restore the newest backup first and work backwards.
 
-### Restore Backup
+Keep `eternaldownpatcher-backup.json` and the `files` subfolder together. Keep the game's `.DepotDownloader` folder too. It records which backup belongs to the installation. A backup restores replaced game files and removes files the patch added. Your saves and Steam profile are stored separately. If a patched file has since been edited, 1.3.4 stops the restore and names the file. Older backups support fewer checks. A backup without a manifest can't identify files added by the patch.
 
-Close the game, select the installation you want to restore, and click Restore Backup. Choose the matching `EternalDownpatcher_Backup_…` folder and confirm the destination. Choose the outer backup folder, not its files subfolder. Current backups restore replaced files and remove files added by the patch. Older backups without a manifest cannot automatically identify added files.
+If a patch with backups enabled fails or is cancelled while replacing files, the app tries to put the originals back. If recovery fails, keep the backup folder shown in the error message.
 
-Keep both `eternaldownpatcher-backup.json` and the `files` subfolder. Restoration overwrites changes made to those files since the patch. If you applied several patches, restore their backups in reverse order, starting with the most recent.
+### If you get stuck
 
-If applying a patch fails or is cancelled, the application attempts to restore the files already replaced. If that recovery also fails, keep the backup folder; its location is included in the error.
-
-### Version not detected or changed
-
-Detection matches the size of `DOOMEternalx64vk.exe` to the version metadata. A new or modified executable may not match. Use Download All Files for a separate copy. If Steam changes the source installation during a download, patching stops; select the game folder again before retrying.
-
-### Download failed or sign-in is waiting
-
-Read the last messages in the log. Check your connection, account details, free disk space, and Steam Guard requests. If you retry, use a dedicated output folder and read the clear-folder prompt before confirming.
-
-### The game downloaded but has a problem
-
-A successful download confirms the files and executable checks performed by the program; it does not guarantee that an old build works with every driver, mod, or save. Include the target game version, your GPU and driver, and the exact symptoms when requesting help.
-
-### Contact
-
-Click Copy Log in the main window and review it before sharing. Ask in the `DE Downpatcher Support thread` on [Modern DOOM Speedrunning Discord](https://discord.gg/dtDa9VZ), or contact **mr.shadowq5** on Discord.
+- **The app can't identify the installed version.** Check that the selected folder contains `DOOMEternalx64vk.exe`. The app looks up its size in the version catalog and checks other files when needed. You can download a separate copy if your build is unknown or modified. If Steam updated the game during a patch download, select the game folder again.
+- **The download has stopped.** Read the last few log lines and check for a Steam Guard request. Check your sign-in details, connection and free disk space.
+- **The download finished but the game won't run.** Click the clipboard icon above the log. The app masks the password and Steam Guard codes you entered. Review the log and remove your account name and any personal folder paths before sharing it. In the **DE Downpatcher Support** thread, include the game version, GPU, driver version and what happens when you launch it. You can also message **mr.shadowq5** on Discord. [Modern DOOM Speedrunning Discord](https://discord.gg/dtDa9VZ)
