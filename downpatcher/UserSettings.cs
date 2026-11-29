@@ -8,8 +8,12 @@ namespace EternalDownpatcher.WinForms;
 
 public sealed class UserSettings
 {
+    public bool DownloadAllFiles { get; set; } = true;
     public bool CreateBackup { get; set; } = true;
     public bool DarkMode { get; set; }
+    public bool ShowSeasonalSnow { get; set; } = true;
+    public bool RememberSteamAccount { get; set; }
+    public string SteamAccountName { get; set; } = "";
     public string Language { get; set; } = "en";
 }
 
@@ -44,8 +48,9 @@ public static class UserSettingsStore
             return new UserSettings();
         }
 
-        // Rewrite old settings without ever decrypting or restoring their credentials.
-        if (hasSavedCredentials && !Save(settings, filePath))
+        // Drop saved credentials from older settings without decrypting them
+        bool clearAccount = !settings.RememberSteamAccount && !string.IsNullOrEmpty(settings.SteamAccountName);
+        if ((hasSavedCredentials || clearAccount) && !Save(settings, filePath))
             throw new IOException("Could not remove saved Steam sign-in data from the settings file. "
                 + "Check that the file is writable and restart EternalDownpatcher.");
         return settings;
@@ -59,12 +64,22 @@ public static class UserSettingsStore
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(filePath))!);
 
+            if (!settings.RememberSteamAccount) settings.SteamAccountName = "";
             string json = JsonSerializer.Serialize(settings, new JsonSerializerOptions
             {
                 WriteIndented = true
             });
 
-            File.WriteAllText(filePath, json);
+            string temporary = filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, json);
+                File.Move(temporary, filePath, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
             return true;
         }
         catch
