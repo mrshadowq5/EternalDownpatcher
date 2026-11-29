@@ -1,0 +1,62 @@
+name: Publish release
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Select release notes and source
+        run: |
+          $project = [xml](Get-Content DEDownpatcher.WinForms.csproj -Raw)
+          $version = $project.Project.PropertyGroup.Version
+          Copy-Item ".github/release-notes/$version.md" "$env:RUNNER_TEMP/release-notes.md" -ErrorAction Stop
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+          if (git tag --list $version) {
+            git checkout --detach "refs/tags/$version"
+          }
+
+      - name: Check patching and backups
+        run: dotnet run --project checks/Safety/Safety.csproj -c Release
+
+      - name: Check the catalog and interface
+        run: dotnet run --project checks/VersionLabels/VersionLabels.csproj -c Release -- .
+
+      - name: Build for Windows x64
+        run: dotnet publish DEDownpatcher.WinForms.csproj -c Release -r win-x64 --self-contained false -p:DebugSymbols=false -p:DebugType=None -o "$env:RUNNER_TEMP/publish"
+
+      - name: Package the application
+        run: |
+          $publish = Join-Path $env:RUNNER_TEMP 'publish'
+          $exe = Get-Item "$publish/EternalDownpatcher.exe"
+          if ($exe.VersionInfo.ProductVersion -ne $env:RELEASE_VERSION) {
+            throw "Expected $env:RELEASE_VERSION, built $($exe.VersionInfo.ProductVersion)"
+          }
+          $archive = Join-Path $env:RUNNER_TEMP "DEDownpatcher${env:RELEASE_VERSION}-win-x64.zip"
+          Compress-Archive -Path "$publish/*" -DestinationPath $archive
+          "RELEASE_ARCHIVE=$archive" >> $env:GITHUB_ENV
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = $env:RELEASE_VERSION
+          $commit = git rev-parse HEAD
+          gh release create $version $env:RELEASE_ARCHIVE --repo $env:GITHUB_REPOSITORY --target $commit --title "EternalDownpatcher $version" --notes-file "$env:RUNNER_TEMP/release-notes.md" --latest
