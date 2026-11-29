@@ -7,6 +7,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -19,7 +20,8 @@ public sealed partial class MainForm : Form
 {
     #region State and lifecycle
 
-    internal const string AppVersion = "1.3.3"; //align game versions and fix some shit
+    internal static readonly string AppVersion = typeof(MainForm).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     private readonly UserSettings _userSettings;
     private readonly Button _themeToggleButton = new();
     private readonly Button _settingsButton = new();
@@ -35,7 +37,6 @@ public sealed partial class MainForm : Form
     private readonly TextBox _steamPasswordTextBox = new();
     private readonly TextBox _downpatchFolderTextBox = new();
     private readonly Button _startButton = new();
-    private readonly Button _cancelButton = new();
     private readonly Button _selectGameFolderButton = new();
     private readonly Button _selectDownpatchFolderButton = new();
     private readonly Button _copyLogButton = new();
@@ -92,13 +93,22 @@ public sealed partial class MainForm : Form
         }
 
         BuildInterface();
+        InitializeSeason();
+        if (_userSettings.RememberSteamAccount)
+            _steamUsernameTextBox.Text = _userSettings.SteamAccountName;
+        _steamUsernameTextBox.Leave += (_, _) => SaveAccountName();
         ConfigureThemeTransition();
         _isDarkTheme = _userSettings.DarkMode;
         ApplyLanguage();
         ApplyTheme(_userSettings.DarkMode);
         LoadVersions();
-        // Apply the default mode after the controls and their event handlers are ready.
-        _downloadAllFilesRadioButton.Checked = true;
+        if (_userSettings.DownloadAllFiles)
+            _downloadAllFilesRadioButton.Checked = true;
+        else
+        {
+            _patchExistingRadioButton.Checked = true;
+            DownloadMode_CheckedChanged(null, EventArgs.Empty);
+        }
         WriteLog(L("WelcomeLog"));
         WriteLog(LF("VersionLog", AppVersion));
         WriteLog(L("SelectVersionLog"));
@@ -116,6 +126,7 @@ public sealed partial class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        SaveAccountName();
         _versionDataCancellation?.Cancel();
         CancelDepotDownloaderUpdateCheck();
         if (_isRunning)
@@ -126,6 +137,7 @@ public sealed partial class MainForm : Form
             else
             {
                 _operationCancellation?.Cancel();
+                UpdateActionButton();
                 WriteLog(L("WaitBeforeClosing"));
             }
         }
@@ -139,11 +151,14 @@ public sealed partial class MainForm : Form
         {
             CancelDepotDownloaderUpdateCheck();
             _depotUpdateTimer.Dispose();
-            DisposeButtonIcons();
+            if (_infoPanel != null) DetachSeason(_infoPanel);
+            _dateTimer.Dispose();
+            _animationTimer.Dispose();
+            _tree.Dispose();
             _versionToolTip.Dispose();
             CancellationTokenSource? versionCancellation = _versionDataCancellation;
             _versionDataCancellation = null;
-            // The async updater owns and disposes this source when its request ends.
+            // The updater disposes its cancellation source when the request finishes
             versionCancellation?.Cancel();
             CancellationTokenSource? cancellation = _operationCancellation;
             _operationCancellation = null;
@@ -157,6 +172,20 @@ public sealed partial class MainForm : Form
     #endregion
 
     #region Log and errors
+
+    private void SaveAccountName()
+    {
+        if (!_userSettings.RememberSteamAccount) return;
+        string name = _steamUsernameTextBox.Text.Trim();
+        if (name == _userSettings.SteamAccountName) return;
+        string previous = _userSettings.SteamAccountName;
+        _userSettings.SteamAccountName = name;
+        if (!_saveSettings(_userSettings))
+        {
+            _userSettings.SteamAccountName = previous;
+            WriteLog(L("SettingsSaveFailed"));
+        }
+    }
 
     private void CopyLogButton_Click(object? sender, EventArgs e)
     {
@@ -234,7 +263,7 @@ public sealed partial class MainForm : Form
                     }
                     catch (InvalidOperationException)
                     {
-                        // The dialog may have closed while cancellation was delivered.
+                        // The user may have closed the dialog before cancellation reached it
                     }
                 }
                 using CancellationTokenRegistration registration = cancellationToken.Register(ClosePrompt);
