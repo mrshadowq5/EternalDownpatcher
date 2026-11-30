@@ -39,12 +39,20 @@ I created EternalDownpatcher as a separate implementation after running into iss
 * Windows 10/11
 * [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) for framework-dependent builds. Self-contained builds include the runtime needed by Downpatcher.
 
-## Bulding from source
+## Building from source
 
-To publish a Windows executable:
+To build the same Windows x64 package as the release workflow, run
 
 ```powershell
-dotnet publish .\DEDownpatcher.WinForms.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o .\bin\publish-single
+dotnet publish .\DEDownpatcher.WinForms.csproj -c Release -r win-x64 --self-contained false -p:DebugSymbols=false -p:DebugType=None -o .\bin\publish-release
 ```
+
+Keep the executable, DLL, runtime configuration, and content folders together. A self-contained or single-file build can be updated manually.
+
+## Publishing a release
+
+Commit the project version and its matching `.github/release-notes/<version>.md` to `main`. Open **Actions → Publish release → Run workflow** on that branch. With the publish checkbox clear, the run tests the project and saves the verified Windows ZIP under **Artifacts**.
+
+When ready, run the workflow on `main` again with the publish checkbox enabled. Check the commit shown on the run. The workflow tests that revision, publishes its ZIP and release notes, and marks the release as latest.
 
 PLEASE do not package working folders, `settings.json`, `account.config`, or login logs.
