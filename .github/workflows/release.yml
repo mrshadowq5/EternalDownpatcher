@@ -1,62 +1,110 @@
 name: Publish release
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified ZIP as the latest stable GitHub release
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: publish-release
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.number }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.package.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
 
-      - name: Select release notes and source
+      - name: Read version and release notes
+        id: version
         run: |
           $project = [xml](Get-Content DEDownpatcher.WinForms.csproj -Raw)
-          $version = $project.Project.PropertyGroup.Version
-          Copy-Item ".github/release-notes/$version.md" "$env:RUNNER_TEMP/release-notes.md" -ErrorAction Stop
-          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
-          if (git tag --list $version) {
-            git checkout --detach "refs/tags/$version"
-          }
+          $version = [string]$project.Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw "Invalid release version: $version" }
+          $notes = Get-Content -LiteralPath ".github/release-notes/$version.md" -Raw -ErrorAction Stop
+          if ([string]::IsNullOrWhiteSpace($notes)) { throw "No release notes for $version" }
+          "number=$version" >> $env:GITHUB_OUTPUT
 
       - name: Check patching and backups
         run: dotnet run --project checks/Safety/Safety.csproj -c Release
 
-      - name: Check the catalog and interface
+      - name: Check the catalog, settings and updater
         run: dotnet run --project checks/VersionLabels/VersionLabels.csproj -c Release -- .
 
       - name: Build for Windows x64
         run: dotnet publish DEDownpatcher.WinForms.csproj -c Release -r win-x64 --self-contained false -p:DebugSymbols=false -p:DebugType=None -o "$env:RUNNER_TEMP/publish"
 
-      - name: Package the application
+      - name: Package and verify with the app updater
+        id: package
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.number }}
         run: |
-          $publish = Join-Path $env:RUNNER_TEMP 'publish'
-          $exe = Get-Item "$publish/EternalDownpatcher.exe"
-          if ($exe.VersionInfo.ProductVersion -ne $env:RELEASE_VERSION) {
-            throw "Expected $env:RELEASE_VERSION, built $($exe.VersionInfo.ProductVersion)"
-          }
           $archive = Join-Path $env:RUNNER_TEMP "DEDownpatcher${env:RELEASE_VERSION}-win-x64.zip"
-          Compress-Archive -Path "$publish/*" -DestinationPath $archive
-          "RELEASE_ARCHIVE=$archive" >> $env:GITHUB_ENV
+          Compress-Archive -Path "$env:RUNNER_TEMP/publish/*" -DestinationPath $archive
+          dotnet run --no-build --project checks/VersionLabels/VersionLabels.csproj -c Release -- --check-release $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "path=$archive" >> $env:GITHUB_OUTPUT
+          "sha256=$((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+
+      - name: Save verified ZIP
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DEDownpatcher${{ steps.version.outputs.number }}-win-x64.zip
+          path: ${{ steps.package.outputs.path }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: inputs.publish
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download verified ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/release-assets
+          skip-decompress: true
 
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
           $version = $env:RELEASE_VERSION
-          $commit = git rev-parse HEAD
-          gh release create $version $env:RELEASE_ARCHIVE --repo $env:GITHUB_REPOSITORY --target $commit --title "EternalDownpatcher $version" --notes-file "$env:RUNNER_TEMP/release-notes.md" --latest
+          $archive = Join-Path "$env:RUNNER_TEMP/release-assets" "DEDownpatcher${version}-win-x64.zip"
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA256) {
+            throw "Release ZIP differs from the verified artifact"
+          }
+          if (git tag --list $version) {
+            $tagCommit = git rev-list -n 1 "refs/tags/$version"
+            if ($tagCommit -ne $env:GITHUB_SHA) { throw "Tag $version already points to a different commit" }
+          }
+          gh release create $version $archive --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "EternalDownpatcher $version" --notes-file ".github/release-notes/$version.md" --latest
