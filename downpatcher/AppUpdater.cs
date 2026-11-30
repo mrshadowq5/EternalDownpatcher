@@ -28,6 +28,7 @@ internal static class AppUpdater
         using var response = await client.GetAsync($"https://api.github.com/repos/{Repo}/releases/latest",
             HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        await AppUpdateRateLimitException.ThrowIfLimitedAsync(response, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         using MemoryStream body = new();
         await DepotDownloaderSetup.CopyResponseAsync(response, body, 2 * 1024 * 1024, null, token).ConfigureAwait(false);
