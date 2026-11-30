@@ -24,6 +24,8 @@ public sealed class SettingsForm : Form
     private readonly Button _infoTabButton = new();
     private readonly ComboBox _languageComboBox = new();
     private readonly CheckBox _createBackupCheckBox = new();
+    private readonly CheckBox _rememberGameFolder = new();
+    public bool RememberGameFolder => _rememberGameFolder.Checked;
     private readonly Button _okButton = new();
     private readonly Button _cancelButton = new();
 
@@ -58,6 +60,7 @@ public sealed class SettingsForm : Form
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
         };
         CreateBackup = settings.CreateBackup;
+        _rememberGameFolder.Checked = settings.RememberGameFolder;
         SelectedLanguage = string.IsNullOrWhiteSpace(settings.Language)
             ? "en"
             : settings.Language;
@@ -93,6 +96,7 @@ public sealed class SettingsForm : Form
         _border = palette.InputBorder;
         _link = _darkMode ? Color.FromArgb(77, 163, 255) : palette.AccentColor;
         _createBackupCheckBox.FlatAppearance.CheckedBackColor = palette.AccentColor;
+        _rememberGameFolder.FlatAppearance.CheckedBackColor = palette.AccentColor;
         _rememberAccountCheckBox.FlatAppearance.CheckedBackColor = palette.AccentColor;
     }
 
@@ -125,7 +129,7 @@ public sealed class SettingsForm : Form
         topPanel.Controls.Add(_languageTabButton);
         topPanel.Controls.Add(_infoTabButton);
 
-        foreach (var option in new[] { _createBackupCheckBox, _rememberAccountCheckBox })
+        foreach (var option in new[] { _createBackupCheckBox, _rememberGameFolder, _rememberAccountCheckBox })
         {
             option.BackColor = _panel;
             option.ForeColor = _text;
@@ -260,7 +264,10 @@ public sealed class SettingsForm : Form
         };
         _rememberAccountCheckBox.Text = T("RememberAccount");
         note.SetBounds(20, 92, 400, 40);
-        _rememberAccountCheckBox.SetBounds(20, 140, 400, 34);
+        _rememberGameFolder.Text = T("RememberGameFolder");
+        _rememberGameFolder.SetBounds(20, 138, 400, 34);
+        _rememberAccountCheckBox.SetBounds(20, 179, 400, 34);
+        _contentPanel.Controls.Add(_rememberGameFolder);
         _contentPanel.Controls.Add(heading);
         _contentPanel.Controls.Add(_createBackupCheckBox);
         _contentPanel.Controls.Add(note);
@@ -558,6 +565,7 @@ public sealed class SettingsForm : Form
             _contentPanel.Controls.Remove(control);
             // Reuse the input controls so switching pages keeps the current choices
             if (!ReferenceEquals(control, _languageComboBox) &&
+                !ReferenceEquals(control, _rememberGameFolder) &&
                 !ReferenceEquals(control, _createBackupCheckBox) && !ReferenceEquals(control, _rememberAccountCheckBox))
             {
                 control.Dispose();
@@ -572,6 +580,7 @@ public sealed class SettingsForm : Form
         if (disposing)
         {
             _languageComboBox.Dispose();
+            _rememberGameFolder.Dispose();
             _createBackupCheckBox.Dispose();
             _rememberAccountCheckBox.Dispose();
             _githubLogo?.Dispose();
