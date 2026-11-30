@@ -102,6 +102,7 @@ public sealed partial class MainForm : Form
         ApplyLanguage();
         ApplyTheme(_userSettings.DarkMode);
         LoadVersions();
+        RestoreRememberedGameFolder();
         if (_userSettings.DownloadAllFiles)
             _downloadAllFilesRadioButton.Checked = true;
         else
@@ -116,17 +117,19 @@ public sealed partial class MainForm : Form
             WriteLog(L("SelectRootFolderLog"));
         WriteLog(LF("WorkingFolderLog", GetAppWorkingFolder()));
         WriteLog(LF("DefaultPatchFolderLog", GetDefaultPatchFilesFolder()));
+        _appUpdateTimer.Tick += ShowPendingAppUpdate;
         _depotUpdateTimer.Tick += ShowPendingDepotDownloaderUpdate;
         Shown += async (_, _) =>
         {
             ActiveControl = _startButton;
-            await Task.WhenAll(UpdateVersionDataAsync(), CheckDepotDownloaderUpdateAsync());
+            await Task.WhenAll(UpdateVersionDataAsync(), CheckDepotDownloaderUpdateAsync(), CheckAppUpdateAsync());
         };
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         SaveAccountName();
+        _appUpdateCheck?.Cancel();
         _versionDataCancellation?.Cancel();
         CancelDepotDownloaderUpdateCheck();
         if (_isRunning)
@@ -150,6 +153,8 @@ public sealed partial class MainForm : Form
         if (disposing)
         {
             CancelDepotDownloaderUpdateCheck();
+            _appUpdateCheck?.Cancel();
+            _appUpdateTimer.Dispose();
             _depotUpdateTimer.Dispose();
             if (_infoPanel != null) DetachSeason(_infoPanel);
             _dateTimer.Dispose();
