@@ -8,10 +8,11 @@ using EternalDownpatcher.WinForms;
 
 internal static class AppUpdateChecks
 {
-    private sealed class Reply(byte[] data) : HttpMessageHandler
+    private sealed class Reply(Func<HttpResponseMessage> respond) : HttpMessageHandler
     {
+        internal Reply(byte[] data) : this(() => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data) }) { }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data) });
+            Task.FromResult(respond());
     }
 
     internal static async Task CheckReleaseArchiveAsync(string archive)
@@ -40,8 +41,97 @@ internal static class AppUpdateChecks
         finally { AppUpdater.Clean(install, stage); }
     }
 
+    private static async Task CheckRateLimitsAsync(string scratch)
+    {
+        static HttpResponseMessage Forbidden(string message) => new(HttpStatusCode.Forbidden)
+        {
+            Content = new StringContent(message)
+        };
+
+        // A primary limit and a Retry-After can be present at the same time.
+        var reset = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1800);
+        using var primary = Forbidden("rate limit exceeded");
+        primary.Headers.Add("X-RateLimit-Remaining", "0");
+        primary.Headers.Add("X-RateLimit-Reset", reset.ToUnixTimeSeconds().ToString());
+        primary.Headers.RetryAfter = new(TimeSpan.FromSeconds(90));
+        var error = await ReadLimit(primary);
+        if (error.RetryAt != reset) throw new Exception("Retried before the primary limit expired");
+
+        using var secondary = Forbidden("""{"message":"You have exceeded a secondary rate limit."}""");
+        var before = DateTimeOffset.UtcNow;
+        if ((await ReadLimit(secondary)).RetryAt < before.AddMinutes(1))
+            throw new Exception("Missing fallback for a headerless secondary limit");
+        using var ordinary = Forbidden("""{"message":"Resource not accessible"}""");
+        await AppUpdateRateLimitException.ThrowIfLimitedAsync(ordinary, default);
+        using var retryDate = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        retryDate.Headers.RetryAfter = new(reset);
+        if ((await ReadLimit(retryDate)).RetryAt != reset) throw new Exception("Ignored Retry-After date");
+        using var retryDelta = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        retryDelta.Headers.RetryAfter = new(TimeSpan.FromSeconds(4));
+        before = DateTimeOffset.UtcNow;
+        var after = (await ReadLimit(retryDelta)).RetryAt;
+        if (after < before.AddSeconds(4) || after > DateTimeOffset.UtcNow.AddSeconds(4))
+            throw new Exception("Ignored Retry-After delay");
+
+        string cache = Path.Combine(scratch, "rate-limit-restart");
+        for (int launch = 0; launch < 2; launch++)
+        {
+            int calls = 0;
+            bool reported = false;
+            using var closed = new CancellationTokenSource();
+            try
+            {
+                using var client = new HttpClient(new Reply(() =>
+                {
+                    calls++;
+                    var denied = Forbidden("rate limit exceeded");
+                    denied.Headers.Add("X-RateLimit-Remaining", "0");
+                    denied.Headers.Add("X-RateLimit-Reset", reset.ToUnixTimeSeconds().ToString());
+                    return denied;
+                }));
+                await new AppUpdateRetry(cache).CheckAsync(token => AppUpdater.CheckAsync(client, "1.3.4.1", token), (until, willRetry) =>
+                {
+                    if (until != reset || !willRetry) throw new Exception("Wrong deadline after launch");
+                    reported = true;
+                    closed.Cancel();
+                }, closed.Token);
+                throw new Exception("Did not cancel the pending retry on exit");
+            }
+            catch (OperationCanceledException) when (closed.IsCancellationRequested) { }
+            if (!reported || calls != (launch == 0 ? 1 : 0)) throw new Exception("Restart spent a request during cooldown");
+        }
+
+        foreach (bool limitedAgain in new[] { false, true })
+        {
+            string folder = Path.Combine(scratch, "retry-once-" + limitedAgain);
+            var firstDeadline = DateTimeOffset.UtcNow.AddMilliseconds(200);
+            var reports = new List<bool>();
+            int requests = 0;
+            var expected = new AppRelease("1.3.5", new Uri("https://example.invalid/update.zip"), "", "");
+            var result = await new AppUpdateRetry(folder).CheckAsync(token =>
+            {
+                if (++requests == 1) throw new AppUpdateRateLimitException(firstDeadline);
+                if (DateTimeOffset.UtcNow < firstDeadline) throw new Exception("Retried too early");
+                if (limitedAgain) throw new AppUpdateRateLimitException(reset);
+                return Task.FromResult<AppRelease?>(expected);
+            }, (until, willRetry) => reports.Add(willRetry), default);
+            if (requests != 2 || result != (limitedAgain ? null : expected) ||
+                !reports.SequenceEqual(limitedAgain ? new[] { true, false } : new[] { true }))
+                throw new Exception("Incorrect single retry or release result");
+        }
+        Console.WriteLine("PASS: primary and secondary GitHub limits, restart cooldown, cancellation and one timed retry");
+
+        static async Task<AppUpdateRateLimitException> ReadLimit(HttpResponseMessage response)
+        {
+            try { await AppUpdateRateLimitException.ThrowIfLimitedAsync(response, default); }
+            catch (AppUpdateRateLimitException limit) { return limit; }
+            throw new Exception("Expected GitHub rate limit");
+        }
+    }
+
     internal static async Task RunAsync(string scratch)
     {
+        await CheckRateLimitsAsync(scratch);
         string install = Directory.CreateDirectory(Path.Combine(scratch, "app-update")).FullName;
         string number = MainForm.AppVersion;
         string name = $"DEDownpatcher{number}-win-x64.zip";
