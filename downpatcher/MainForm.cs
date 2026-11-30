@@ -129,7 +129,6 @@ public sealed partial class MainForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         SaveAccountName();
-        _appUpdateCheck?.Cancel();
         _versionDataCancellation?.Cancel();
         CancelDepotDownloaderUpdateCheck();
         if (_isRunning)
@@ -146,6 +145,7 @@ public sealed partial class MainForm : Form
         }
 
         base.OnFormClosing(e);
+        if (!e.Cancel) _appUpdateCheck?.Cancel();
     }
 
     protected override void Dispose(bool disposing)
