@@ -405,6 +405,17 @@ public sealed partial class MainForm : Form
         Invalidate(true);
     }
 
+    internal static void ApplyAccentButtonColors(Button button, ThemePalette palette, bool primary, bool cancelling = false)
+    {
+        Color accent = cancelling ? Color.FromArgb(206, 65, 70) : palette.AccentColor;
+        Color background = LerpColor(palette.FormBack, palette.TextColor, 0.05);
+        button.BackColor = LerpColor(background, accent, cancelling ? 0.48 : button.Enabled ? 0.14 : 0.06);
+        button.FlatAppearance.BorderColor = LerpColor(background, accent, primary ? 0.8 : 0.50);
+        button.ForeColor = palette.TextColor;
+        button.FlatAppearance.MouseOverBackColor = LerpColor(button.BackColor, accent, 0.16);
+        button.FlatAppearance.MouseDownBackColor = LerpColor(button.BackColor, accent, 0.28);
+    }
+
     private void ApplyThemeToControl(Control control, ThemePalette palette, bool dark)
     {
         if (control is TextBox textBox)
@@ -435,13 +446,7 @@ public sealed partial class MainForm : Form
                 (button == _selectGameFolderButton && !_downloadAllFilesRadioButton.Checked))
             {
                 bool cancelling = button == _startButton && _isRunning && !_isRestoringBackup;
-                Color accent = cancelling ? Color.FromArgb(206, 65, 70) : palette.AccentColor;
-                Color background = LerpColor(palette.FormBack, palette.TextColor, 0.05);
-                button.BackColor = LerpColor(background, accent, cancelling ? 0.48 : button.Enabled ? 0.14 : 0.06);
-                button.FlatAppearance.BorderColor = LerpColor(background, accent, button == _startButton ? 0.8 : 0.50);
-                button.ForeColor = palette.TextColor;
-                button.FlatAppearance.MouseOverBackColor = LerpColor(button.BackColor, accent, 0.16);
-                button.FlatAppearance.MouseDownBackColor = LerpColor(button.BackColor, accent, 0.28);
+                ApplyAccentButtonColors(button, palette, primary: button == _startButton, cancelling: cancelling);
             }
             else if (button == _themeToggleButton || button == _settingsButton ||
                 button == _snowButton || button == _openOutputFolderButton)
@@ -573,6 +578,8 @@ public sealed partial class MainForm : Form
     {
         _userSettings.Language = settingsForm.SelectedLanguage;
         _userSettings.CreateBackup = settingsForm.CreateBackup;
+        _userSettings.RememberGameFolder = settingsForm.RememberGameFolder;
+        _userSettings.GameFolder = settingsForm.RememberGameFolder ? _doomRootFolder ?? _userSettings.GameFolder : "";
         _userSettings.RememberSteamAccount = settingsForm.RememberSteamAccount;
         _userSettings.SteamAccountName = settingsForm.RememberSteamAccount ? _steamUsernameTextBox.Text.Trim() : "";
         if (!_saveSettings(_userSettings))
@@ -634,6 +641,18 @@ public sealed partial class MainForm : Form
     {
         Dictionary<string, string> en = new()
         {
+            ["RememberGameFolder"] = "Remember game folder",
+            ["AppUpdateTitle"] = "EternalDownpatcher update",
+            ["AppUpdateAvailable"] = "Version {0} is available",
+            ["AppUpdateChanges"] = "What’s new",
+            ["AppUpdateNoNotes"] = "No release notes were published for this version.",
+            ["AppUpdateInstalled"] = "Installed version: {0}",
+            ["AppUpdateNow"] = "Update now",
+            ["AppUpdateLater"] = "Later",
+            ["AppUpdateDownload"] = "Downloading EternalDownpatcher…",
+            ["AppUpdateVerify"] = "Verifying the new version…",
+            ["AppUpdateFailed"] = "Could not update EternalDownpatcher: {0}",
+            ["AppUpdateRestart"] = "The app will restart after installing the update.",
             ["SelectGameFolder"] = "Select game folder",
             ["GameVersion"] = "Game Version *",
             ["SteamUsername"] = "Steam Account Name *",
@@ -772,6 +791,18 @@ public sealed partial class MainForm : Form
         };
         Dictionary<string, string> ru = new()
         {
+            ["RememberGameFolder"] = "Запоминать папку игры",
+            ["AppUpdateTitle"] = "Обновление EternalDownpatcher",
+            ["AppUpdateAvailable"] = "Доступна версия {0}",
+            ["AppUpdateChanges"] = "Что нового",
+            ["AppUpdateNoNotes"] = "У этой версии нет описания изменений.",
+            ["AppUpdateInstalled"] = "Установленная версия: {0}",
+            ["AppUpdateNow"] = "Обновить сейчас",
+            ["AppUpdateLater"] = "Позже",
+            ["AppUpdateDownload"] = "Скачивание EternalDownpatcher…",
+            ["AppUpdateVerify"] = "Проверка новой версии…",
+            ["AppUpdateFailed"] = "Не удалось обновить EternalDownpatcher: {0}",
+            ["AppUpdateRestart"] = "После установки программа перезапустится.",
             ["SelectGameFolder"] = "Выбрать папку DOOM Eternal",
             ["GameVersion"] = "Версия игры *",
             ["SteamUsername"] = "Логин Steam *",
@@ -910,6 +941,18 @@ public sealed partial class MainForm : Form
         };
         Dictionary<string, string> es = new()
         {
+            ["RememberGameFolder"] = "Recordar la carpeta del juego",
+            ["AppUpdateTitle"] = "Actualización de EternalDownpatcher",
+            ["AppUpdateAvailable"] = "Versión {0} disponible",
+            ["AppUpdateChanges"] = "Novedades",
+            ["AppUpdateNoNotes"] = "No se publicaron notas para esta versión.",
+            ["AppUpdateInstalled"] = "Versión instalada: {0}",
+            ["AppUpdateNow"] = "Actualizar ahora",
+            ["AppUpdateLater"] = "Más tarde",
+            ["AppUpdateDownload"] = "Descargando EternalDownpatcher…",
+            ["AppUpdateVerify"] = "Verificando la nueva versión…",
+            ["AppUpdateFailed"] = "No se pudo actualizar EternalDownpatcher: {0}",
+            ["AppUpdateRestart"] = "La aplicación se reiniciará después de instalar la actualización.",
             ["SelectGameFolder"] = "Seleccionar carpeta de DOOM Eternal",
             ["GameVersion"] = "Versión del juego *",
             ["SteamUsername"] = "Nombre de cuenta Steam *",
