@@ -238,8 +238,8 @@ internal static class DepotDownloaderSetup
         finally { TryDeleteDirectory(staging); }
     }
 
-    private static async Task CopyResponseAsync(HttpResponseMessage response, Stream destination, long limit,
-        IProgress<DepotSetupProgress>? progress, CancellationToken cancellationToken)
+    internal static async Task CopyResponseAsync(HttpResponseMessage response, Stream destination, long limit,
+        IProgress<DepotSetupProgress>? progress, CancellationToken cancellationToken, string stage = "DepotDownloading")
     {
         long? expected = response.Content.Headers.ContentLength;
         if (expected > limit) throw new InvalidDataException("The GitHub download is too large.");
@@ -256,7 +256,7 @@ internal static class DepotDownloaderSetup
             int? percent = expected > 0 ? (int)Math.Min(100, total * 100 / expected.Value) : null;
             if (percent != previousPercent)
             {
-                progress?.Report(new("DepotDownloading", percent));
+                progress?.Report(new(stage, percent));
                 previousPercent = percent;
             }
         }
@@ -375,7 +375,7 @@ public sealed partial class MainForm : Form
 
     private void ShowPendingDepotDownloaderUpdate(object? sender, EventArgs e)
     {
-        if (_pendingDepotRelease is null || _isRunning || _depotUpdatePromptOpen ||
+        if (_pendingDepotRelease is null || _isRunning || _depotUpdatePromptOpen || _appUpdatePromptOpen ||
             !Visible || !Enabled || IsDisposed || Disposing || OwnedForms.Length > 0) return;
         _depotUpdateTimer.Stop();
         DepotDownloaderRelease release = _pendingDepotRelease;
@@ -419,10 +419,10 @@ internal sealed class DepotDownloaderProgressForm : Form
     internal Exception? Error { get; private set; }
 
     internal DepotDownloaderProgressForm(string language, bool dark,
-        Func<IProgress<DepotSetupProgress>, CancellationToken, Task> operation)
+        Func<IProgress<DepotSetupProgress>, CancellationToken, Task> operation, bool appUpdate = false)
     {
         string T(string key) => MainForm.T(language, key);
-        Text = T("DepotSetupTitle");
+        Text = T(appUpdate ? "AppUpdateTitle" : "DepotSetupTitle");
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -432,7 +432,7 @@ internal sealed class DepotDownloaderProgressForm : Form
         var palette = MainForm.GetThemePalette(dark);
         BackColor = dark ? Color.FromArgb(31, 34, 40) : palette.FormBack;
         ForeColor = dark ? Color.WhiteSmoke : palette.TextColor;
-        Label status = new() { Text = T("DepotDownloading"), ForeColor = ForeColor };
+        Label status = new() { Text = T(appUpdate ? "AppUpdateDownload" : "DepotDownloading"), ForeColor = ForeColor };
         status.SetBounds(16, 16, 428, 35);
         ProgressBar bar = new() { Style = ProgressBarStyle.Marquee };
         bar.SetBounds(16, 57, 428, 20);
