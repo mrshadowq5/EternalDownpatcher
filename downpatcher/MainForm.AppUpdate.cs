@@ -12,12 +12,17 @@ public sealed partial class MainForm
     private async Task CheckAppUpdateAsync()
     {
         if (!AppUpdater.SupportsAutomaticUpdate(AppContext.BaseDirectory)) return;
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        if (_appUpdateCheck is not null) return;
+        using var cancellation = new CancellationTokenSource();
         _appUpdateCheck = cancellation;
         try
         {
             using var client = DepotDownloaderSetup.CreateClient();
-            var release = await AppUpdater.CheckAsync(client, AppVersion, cancellation.Token);
+            var retry = new AppUpdateRetry(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "EternalDownpatcher", "app-update"));
+            var release = await retry.CheckAsync(token => AppUpdater.CheckAsync(client, AppVersion, token),
+                (until, willRetry) => WriteLog(LF(willRetry ? "AppUpdateRateLimited" : "AppUpdateRateLimitedAgain",
+                    until.ToLocalTime())), cancellation.Token);
             if (release is null || cancellation.IsCancellationRequested || IsDisposed || Disposing) return;
             _availableAppRelease = release;
             _appUpdateTimer.Start();
@@ -26,7 +31,7 @@ public sealed partial class MainForm
             System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
         {
             if (!IsDisposed && !Disposing && !cancellation.IsCancellationRequested)
-                WriteLog(LF("AppUpdateFailed", error.Message));
+                WriteLog(LF("AppUpdateCheckFailed", error.Message));
         }
         finally { _appUpdateCheck = null; }
     }
