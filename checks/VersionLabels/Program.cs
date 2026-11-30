@@ -15,6 +15,11 @@ internal static class Checks
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--check-release", var archive])
+        {
+            AppUpdateChecks.CheckReleaseArchiveAsync(archive).GetAwaiter().GetResult();
+            return;
+        }
         if (args is ["--fixture-auth"])
         {
             Console.Write("Enter account password for test: ");
@@ -35,6 +40,14 @@ internal static class Checks
         string data = Path.Combine(root, "data");
         string scratch = Path.Combine(root, "checks", "VersionLabels", "obj", "fixtures-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
+        string launchFolder = Directory.CreateDirectory(Path.Combine(scratch, "shortcut")).FullName;
+        Directory.CreateDirectory(Path.Combine(launchFolder, "data"));
+        try
+        {
+            Environment.CurrentDirectory = launchFolder;
+            Assert(MainForm.GetAppWorkingFolder() == AppContext.BaseDirectory, "A shortcut changed the app working folder");
+        }
+        finally { Environment.CurrentDirectory = root; }
         Call(null, "ValidateVersionDataFolder", data);
         var catalog = JsonNode.Parse(File.ReadAllText(Path.Combine(data, "versions.json")))!;
         var entries = catalog["versions"]!.AsArray();
@@ -123,6 +136,9 @@ internal static class Checks
         CheckRequiredFields(scratch);
         CheckActionAndSeason();
         CheckAccountPreference(scratch);
+        CheckRememberGameFolder(scratch);
+        CheckUpdateDialog();
+        Task.Run(() => AppUpdateChecks.RunAsync(scratch)).GetAwaiter().GetResult();
         CheckDownloaderErrorsAndLog();
         Console.WriteLine($"PASS: {_assertions} catalog and app checks passed");
     }
@@ -133,6 +149,56 @@ internal static class Checks
         Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, "versions.json"), catalog.ToJsonString());
         return folder;
+    }
+
+    private static void CheckRememberGameFolder(string scratch)
+    {
+        string path = Path.Combine(scratch, "remember-game.json");
+        var prefs = new UserSettings { RememberGameFolder = true, GameFolder = Path.Combine(scratch, "game"), Language = "ru" };
+        using var form = new MainForm(prefs, s => UserSettingsStore.Save(s, path));
+        Assert(Field<string>(form, "_doomRootFolder") == prefs.GameFolder, "The selected game folder was not restored");
+        using var dialog = new SettingsForm(prefs);
+        Assert(Field<CheckBox>(dialog, "_rememberGameFolder").Text == "Запоминать папку игры", "Missing localized remember-folder preference");
+        Assert(!Field<Button>(form, "_selectGameFolderButton").Enabled, "Full download should not require a game folder");
+        Field<CheckBox>(dialog, "_rememberGameFolder").Checked = false;
+        Call(dialog, "ShowLanguagePage");
+        Call(dialog, "ShowDownpatchPage");
+        Assert(prefs.RememberGameFolder, "Editing the dialog applied preferences before OK");
+        Call(form, "ApplySettings", dialog);
+        var restored = UserSettingsStore.Load(path);
+        Assert(!restored.RememberGameFolder && restored.GameFolder == "", "The game choices did not persist");
+        string offline = Path.Combine(scratch, "disconnected-drive", "game");
+        prefs.RememberGameFolder = true;
+        prefs.GameFolder = offline;
+        using var offlineForm = new MainForm(prefs, s => UserSettingsStore.Save(s, path));
+        using var offlineSettings = new SettingsForm(prefs);
+        Call(offlineForm, "ApplySettings", offlineSettings);
+        Assert(UserSettingsStore.Load(path).GameFolder == offline, "Saving settings discarded the temporarily unavailable game folder");
+    }
+
+    private static void CheckUpdateDialog()
+    {
+        var release = new AppRelease("1.3.4.2", new Uri("https://example.invalid/update.zip"), "",
+            "### Список изменений\n* Путь **C:\\{игра}** сохранён.");
+        foreach (var result in new[] { DialogResult.Cancel, DialogResult.OK })
+        {
+            bool empty = result == DialogResult.Cancel;
+            using var prompt = new AppUpdateForm("ru", !empty, empty ? release with { Notes = "  " } : release,
+                MainForm.AppVersion) { Opacity = 0, ShowInTaskbar = false };
+            var button = (Button)(result == DialogResult.OK ? prompt.AcceptButton! : prompt.CancelButton!);
+            Assert(button.Text == (result == DialogResult.OK ? "Обновить сейчас" : "Позже"), "Wrong update action label");
+            prompt.Shown += (_, _) => prompt.BeginInvoke(new Action(button.PerformClick));
+            Assert(prompt.ShowDialog() == result, "Update prompt returned the wrong decision");
+            var notes = (RichTextBox)prompt.Controls.Find("releaseNotes", true).Single();
+            if (empty)
+                Assert(notes.Text.TrimEnd() == "У этой версии нет описания изменений.", "Missing empty release description");
+            else
+            {
+                Assert(notes.Text.StartsWith("Список изменений\n•\tПуть C:\\{игра} сохранён."), "Release notes lost text or markup escaped incorrectly");
+                notes.Select(0, 1);
+                Assert(notes.SelectionFont?.Bold == true, "Release heading lost its emphasis");
+            }
+        }
     }
 
     private static void RejectCatalog(string scratch, string name, JsonNode catalog)
