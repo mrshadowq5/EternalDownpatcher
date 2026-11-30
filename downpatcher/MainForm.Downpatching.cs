@@ -122,6 +122,7 @@ public sealed partial class MainForm : Form
             // Ignore late copy progress once the window starts showing verification
             reportFiles = false;
             _installedVersion = await Task.Run(() => DetectInstalledVersion(targetFolder));
+            SaveGameFolder(targetFolder);
             return complete;
         }
         finally
@@ -500,7 +501,8 @@ public sealed partial class MainForm : Form
     {
         using FolderBrowserDialog dialog = new()
         {
-            Description = "Select DOOM Eternal root folder",
+            Description = L("SelectGameFolder"),
+            InitialDirectory = _doomRootFolder ?? "",
             UseDescriptionForTitle = true
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
@@ -523,6 +525,7 @@ public sealed partial class MainForm : Form
         }
 
         _doomRootFolder = selectedPath;
+        SaveGameFolder(selectedPath);
         try
         {
             _installedVersion = DetectInstalledVersion(selectedPath);
@@ -578,6 +581,31 @@ public sealed partial class MainForm : Form
     {
         string[]? manifests = GameDownloadOperation.ReadPending(folder);
         return manifests is null ? null : _versions.FirstOrDefault(version => version.ManifestIds.SequenceEqual(manifests));
+    }
+
+    private void SaveGameFolder(string folder)
+    {
+        if (!_userSettings.RememberGameFolder || _userSettings.GameFolder == folder) return;
+        _userSettings.GameFolder = folder;
+        if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
+    }
+
+    private void RestoreRememberedGameFolder()
+    {
+        if (!_userSettings.RememberGameFolder || string.IsNullOrWhiteSpace(_userSettings.GameFolder)) return;
+        try
+        {
+            string folder = _userSettings.GameFolder;
+            if (Path.IsPathFullyQualified(folder) && IsUsableGameFolder(folder))
+            {
+                _installedVersion = DetectInstalledVersion(folder);
+                _doomRootFolder = folder;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            WriteLog(error.Message);
+        }
     }
 
     private bool IsUsableGameFolder(string folder) => IsValidDoomRootFolder(folder) || FindPendingVersion(folder) is not null;
@@ -1424,7 +1452,8 @@ public sealed partial class MainForm : Form
     internal static string GetAppWorkingFolder()
     {
         string current = Environment.CurrentDirectory;
-        if (Directory.Exists(Path.Combine(current, "data")) || Directory.EnumerateFiles(current, "*.csproj").Any())
+        if (File.Exists(Path.Combine(current, "DEDownpatcher.WinForms.csproj")) &&
+            PathSafety.Contains(current, AppContext.BaseDirectory))
         {
             return current;
         }
