@@ -1,20 +1,10 @@
-# EternalDownpatcher
-A Downpatcher for Doom Eternal.
+# A [DOOM Eternal](https://store.steampowered.com/app/782330/DOOM_Eternal/) Downpatcher for Steam users
 
-You **must own** [DOOM Eternal](https://store.steampowered.com/app/782330/DOOM_Eternal/) on **Steam**.
+## EternalDownpatcher
 
 ![Preview](https://github.com/mrshadowq5/EternalDownpatcher/blob/main/assets/preview.png?raw=true)
 
----
-
-## User guide
-
-Read the full guide: **[English](docs/DOCUMENTATION.md)** · **[Русский](docs/ru/DOCUMENTATION-RU.md)** · **[Español](docs/es/DOCUMENTATION-ES.md)**.
-
-- **[Separate copy](docs/DOCUMENTATION.md#separate):** select **Download All Files** (the default mode) to download a complete version into an empty folder. An existing installation is not required.
-- **[Existing installation](docs/DOCUMENTATION.md#existing):** select **Downpatch** to downpatch a recognized installation. Patch files are applied automatically after downloading, with a backup created first.
-
-The guide also covers [Steam sign-in and options](docs/DOCUMENTATION.md#steam), [backups and troubleshooting](docs/DOCUMENTATION.md#support), and choosing an output folder.
+Read the full guide: **[English](docs/DOCUMENTATION.md)** · **[Русский](docs/ru/DOCUMENTATION-RU.md)** · **[Español](docs/es/DOCUMENTATION-ES.md)**
 
 ---
 
