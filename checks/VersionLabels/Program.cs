@@ -138,6 +138,8 @@ internal static class Checks
         CheckAccountPreference(scratch);
         CheckRememberGameFolder(scratch);
         CheckUpdateDialog();
+        CheckUpdatePreviews();
+        CheckUpdateButton(scratch);
         Task.Run(() => AppUpdateChecks.RunAsync(scratch)).GetAwaiter().GetResult();
         CheckDownloaderErrorsAndLog();
         Console.WriteLine($"PASS: {_assertions} catalog and app checks passed");
@@ -198,6 +200,173 @@ internal static class Checks
                 notes.Select(0, 1);
                 Assert(notes.SelectionFont?.Bold == true, "Release heading lost its emphasis");
             }
+        }
+    }
+
+    private sealed class PreviewReply(Func<HttpRequestMessage, HttpResponseMessage> reply) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            => Task.FromResult(reply(request));
+    }
+
+    private sealed class ToolbarReply(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> reply) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => reply(request, token);
+    }
+
+    private static void CheckUpdateButton(string scratch)
+    {
+        const string zip = "DEDownpatcher9.0-win-x64.zip";
+        string release = JsonSerializer.Serialize(new
+        {
+            draft = false, prerelease = false, tag_name = "9.0", body = "Update test",
+            assets = new[] { new { name = zip, browser_download_url = $"https://github.com/mrshadowq5/EternalDownpatcher/releases/download/9.0/{zip}", digest = "sha256:" + new string('0', 64) } }
+        });
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int queries = 0, downloads = 0;
+        async Task<HttpResponseMessage> Reply(HttpRequestMessage request, CancellationToken token)
+        {
+            if (request.RequestUri!.Host == "api.github.com")
+            {
+                return Interlocked.Increment(ref queries) switch
+                {
+                    1 => await pending.Task.WaitAsync(token),
+                    2 => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+                    _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(release) }
+                };
+            }
+            Interlocked.Increment(ref downloads);
+            await Task.Delay(Timeout.Infinite, token);
+            throw new InvalidOperationException("Expected the test download to be cancelled");
+        }
+        MainForm OpenForm()
+        {
+            var window = new MainForm(new UserSettings { Language = "ru", ShowSeasonalSnow = false }, _ => true,
+                () => new HttpClient(new ToolbarReply(Reply)), new AppUpdateRetry(Path.Combine(scratch, "toolbar-limit")))
+                { ShowInTaskbar = false, Opacity = 0 };
+            // The catalog and DepotDownloader checks use unrelated services.
+            window.Shown -= typeof(MainForm).GetMethod("MainForm_Shown", Hidden)!.CreateDelegate<EventHandler>(window);
+            window.Show();
+            Application.DoEvents();
+            return window;
+        }
+        using var form = OpenForm();
+        var button = Field<Button>(form, "_appUpdateButton");
+        var log = Field<TextBox>(form, "_consoleBox");
+        void CheckIconEdges(Button icon)
+        {
+            Assert(icon.FlatAppearance.BorderSize == 0 && icon.BackColor == form.BackColor, "Toolbar icon has a button frame");
+            using var pixels = new Bitmap(icon.Width, icon.Height);
+            icon.DrawToBitmap(pixels, new Rectangle(Point.Empty, pixels.Size));
+            int background = form.BackColor.ToArgb();
+            Assert(Enumerable.Range(0, pixels.Width).All(x => pixels.GetPixel(x, 0).ToArgb() == background &&
+                    pixels.GetPixel(x, pixels.Height - 1).ToArgb() == background) &&
+                Enumerable.Range(0, pixels.Height).All(y => pixels.GetPixel(0, y).ToArgb() == background &&
+                    pixels.GetPixel(pixels.Width - 1, y).ToArgb() == background), "Toolbar icon painted a visible border");
+        }
+        void Until(Func<bool> done)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (!done() && clock.Elapsed < TimeSpan.FromSeconds(8))
+            {
+                Application.DoEvents();
+                Thread.Sleep(5);
+            }
+            Assert(done(), "Timed out waiting for the toolbar updater");
+        }
+        Call(form, "RefreshSeason", new DateTime(2026, 12, 25));
+        var title = Field<Label>(form, "_titleLabel");
+        Assert(form.Controls.Find("seasonalSnow", true).Length == 0, "Snow toggle is still on the main toolbar");
+        Assert(title.Bottom <= Field<Label>(form, "_gameFolderStatusLabel").Top, "Window title overlaps the game row");
+        Assert(title.PreferredSize.Width <= title.Width && title.PreferredSize.Height <= title.Height, "Window title is clipped");
+        Assert(button.Visible && button.Enabled && button.AccessibleName == MainForm.T("ru", "AppUpdateCheckHint") &&
+            !button.Bounds.IntersectsWith(Field<Button>(form, "_themeToggleButton").Bounds), "Inaccessible or overlapping update button");
+        foreach (bool dark in new[] { true, false })
+        {
+            Call(form, "ApplyTheme", dark);
+            Assert(button.ForeColor == MainForm.GetThemePalette(dark).SuccessColor, "Update icon lost its green color");
+            foreach (var icon in new[] { button, Field<Button>(form, "_themeToggleButton"), Field<Button>(form, "_settingsButton") })
+                CheckIconEdges(icon);
+        }
+        Call(form, "SetRunningState", true);
+        button.PerformClick();
+        Assert(!button.Enabled && queries == 0, "Update started during a game operation");
+        Call(form, "SetRunningState", false);
+        var startup = (Task)Call(form, "CheckAppUpdateAsync")!;
+        button.PerformClick();
+        button.PerformClick();
+        Assert(queries == 1 && !button.Enabled, "Clicking twice duplicated the startup request");
+        pending.SetResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        Until(() => startup.IsCompleted && button.Enabled);
+        Assert(log.Text.Contains(MainForm.T("ru", "AppUpdateCurrent")), "No-update result was not reported");
+        button.PerformClick();
+        Until(() => button.Enabled);
+        Assert(log.Text.Contains("503"), "Failed update check did not report the error");
+        startup = (Task)Call(form, "CheckAppUpdateAsync")!;
+        Until(() => startup.IsCompleted);
+        Assert(downloads == 0 && button.AccessibleName!.Contains("9.0") && !Field<System.Windows.Forms.Timer>(form, "_appUpdateTimer").Enabled,
+            "Background discovery started installation or failed to offer the version");
+        CheckIconEdges(button);
+
+        bool sawConfirmation = false;
+        MainForm owner = form;
+        using var cancel = new System.Windows.Forms.Timer { Interval = 30 };
+        cancel.Tick += (_, _) =>
+        {
+            foreach (var dialog in owner.OwnedForms)
+            {
+                if (dialog is DepotDownloaderProgressForm progress) progress.Close();
+                else { sawConfirmation = true; dialog.Close(); }
+            }
+        };
+        cancel.Start();
+        button.PerformClick();
+        button.PerformClick();
+        Assert(downloads == 2 && queries == 3 && !sawConfirmation && button.Enabled,
+            "One click must open download progress directly and allow retry after cancellation");
+        using var fresh = OpenForm();
+        owner = fresh;
+        var freshButton = Field<Button>(fresh, "_appUpdateButton");
+        freshButton.PerformClick();
+        Call(fresh, "SetRunningState", true);
+        Until(() => Field<System.Windows.Forms.Timer>(fresh, "_appUpdateTimer").Enabled);
+        Call(fresh, "InstallPendingAppUpdate", null, EventArgs.Empty);
+        Assert(downloads == 2 && !freshButton.Enabled, "Installing while the game job was active");
+        Call(fresh, "SetRunningState", false);
+        Until(() => downloads == 3 && freshButton.Enabled);
+        Assert(queries == 4 && !sawConfirmation, "A fresh click failed to check and install in one action");
+    }
+
+    private static void CheckUpdatePreviews()
+    {
+        const string project = "https://github.com/mrshadowq5/EternalDownpatcher/blob/main/assets/";
+        byte[] png = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "assets", "autoupdate.png"));
+        foreach (var (file, online, expectPicture) in new[]
+        {
+            ("autoupdate.png", false, true), ("future-preview.png", true, true), ("missing.png", false, false)
+        })
+        {
+            string notes = $"Before\n![Preview]({project}{file}?raw=true)\nAfter";
+            var release = new AppRelease("1.3.5", new Uri("https://example.invalid/update.zip"), "", notes);
+            Uri? requested = null;
+            using var form = new AppUpdateForm("en", true, release, MainForm.AppVersion, () => new HttpClient(
+                new PreviewReply(request =>
+                {
+                    requested = request.RequestUri;
+                    return online ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(png) }
+                        : new HttpResponseMessage(HttpStatusCode.NotFound);
+                }))) { Opacity = 0, ShowInTaskbar = false };
+            form.Show();
+            Application.DoEvents();
+            var reader = (RichTextBox)form.Controls.Find("releaseNotes", true).Single();
+            Assert(reader.ReadOnly, "Displaying an image made the release notes editable");
+            Assert(requested?.AbsoluteUri == $"https://raw.githubusercontent.com/mrshadowq5/EternalDownpatcher/main/assets/{file}",
+                "The preview request did not resolve to the GitHub image");
+            Assert(reader.Text.StartsWith("Before\n") && reader.Text.Contains("\nAfter") &&
+                !reader.Text.Contains("![") && !reader.Text.Contains("https://"), "Image markup leaked into the release notes");
+            int bottom = reader.GetPositionFromCharIndex(reader.Text.IndexOf("After", StringComparison.Ordinal)).Y;
+            Assert(expectPicture ? bottom > 150 && !reader.Text.Contains("Preview") : reader.Text.Contains("Preview") && bottom < 120,
+                $"Incorrect inline preview or fallback for {file}: next paragraph starts at {bottom}");
         }
     }
 
@@ -275,16 +444,28 @@ internal static class Checks
         Assert(title.Text == version, "The Spook caption was still showing on November 8");
         SetDate(2026, 12, 14);
         Assert(title.Text == version, "The winter caption appeared before December 15");
+        using var appearance = new SettingsForm(preferences, form);
+        Call(appearance, "ShowLanguagePage");
+        bool HasSnowOption() => appearance.Controls.Find("festiveSnow", true).Length == 1;
+        Assert(!HasSnowOption() && appearance.ShowSeasonalSnow, "Opening Appearance before the event exposed the snow option or lost the saved preference");
         SetDate(2026, 12, 15);
+        Assert(HasSnowOption(), "The snow option did not appear in the open dialog on December 15");
         Assert(title.Text == festiveTitle && preferences.ShowSeasonalSnow && Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
             "Expected the festive caption and snow to start on December 15");
         SetDate(2027, 1, 7);
         Assert(title.Text == festiveTitle, "The festive caption disappeared before January 7 was over");
-        var snow = Field<Button>(form, "_snowButton");
+        var snow = (CheckBox)appearance.Controls.Find("festiveSnow", true).Single();
+        Assert(snow.Checked, "Appearance did not load the saved seasonal snow preference");
+        Assert(snow.Text.Length == 0 && !string.IsNullOrWhiteSpace(snow.AccessibleName),
+            "The snowflake checkbox needs an accessible name and an icon-only caption");
+        snow.Checked = false;
+        Call(appearance, "ShowDownpatchPage");
+        Call(appearance, "ShowLanguagePage");
+        Assert(!appearance.ShowSeasonalSnow && preferences.ShowSeasonalSnow, "An unconfirmed festive edit was lost or applied early");
         void Click(Button button) => typeof(Button).GetMethod("OnClick", Hidden)!.Invoke(button, [EventArgs.Empty]);
-        Click(snow);
+        Call(form, "ApplySettings", appearance);
         Assert(!preferences.ShowSeasonalSnow && !Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
-            "Clicking the snowflake did not turn the snow off");
+            "Applying Festive did not turn off the snow");
         var tree = Field<Button>(form, "_tree");
         Click(tree);
         Call(tree, "Advance", 0.016);
@@ -292,13 +473,21 @@ internal static class Checks
             "The tree didn't move when clicked with snow turned off");
         for (int i = 0; i < 200; i++) Call(tree, "Advance", 0.016);
         Assert(Field<double>(tree, "_angle") == 0, "The tree didn't settle back upright");
-        Click(snow);
+        snow.Checked = true;
+        Call(form, "ApplySettings", appearance);
+        Assert(preferences.ShowSeasonalSnow && Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
+            "Applying Festive did not restore the snow");
         SetDate(2027, 1, 8);
+        Assert(!HasSnowOption() && appearance.ShowSeasonalSnow, "Ending the event did not hide the snow option and preserve its preference");
         Assert(title.Text == version && !Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
             "The caption or snow animation was still active on January 8");
         SetDate(2027, 10, 3);
+        Call(appearance, "ShowDownpatchPage");
+        Call(appearance, "ShowLanguagePage");
+        Assert(!HasSnowOption(), "The snow option appeared during the autumn event");
         Assert(title.Text == spookTitle, "The Spook caption was missing the following October");
         SetDate(2027, 12, 15);
+        Assert(HasSnowOption() && appearance.ShowSeasonalSnow, "The snow option did not return with its saved value next winter");
         Assert(title.Text == festiveTitle, "The festive caption was missing the following December");
     }
 

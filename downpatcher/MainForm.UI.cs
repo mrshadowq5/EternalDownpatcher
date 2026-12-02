@@ -23,18 +23,18 @@ public sealed partial class MainForm : Form
     {
         _titleLabel.Text = "EternalDownpatcher";
         _titleLabel.AutoSize = false;
-        _titleLabel.Font = new Font("Segoe UI", 11F, FontStyle.Italic);
-        _titleLabel.SetBounds(12, 8, 260, 22);
-        _subtitleLabel.Text = "";
-        _subtitleLabel.AutoSize = false;
-        _subtitleLabel.ForeColor = Color.DimGray;
-        _subtitleLabel.SetBounds(12, 30, 260, 18);
+        _titleLabel.Font = new Font("Bahnschrift", 14F, FontStyle.Bold);
+        _titleLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _titleLabel.SetBounds(12, 29, 300, 24);
         _themeToggleButton.SetBounds(626, 10, 34, 28);
         _themeToggleButton.Click += ThemeToggleButton_Click;
         _settingsButton.SetBounds(672, 10, 34, 28);
         _settingsButton.Click += SettingsButton_Click;
         _settingsButton.Font = new Font("Segoe MDL2 Assets", 12F);
-        _settingsButton.Text = "\uE713";
+        _appUpdateButton.Name = "appUpdate";
+        _appUpdateButton.SetBounds(580, 10, 34, 28);
+        _appUpdateButton.Click += AppUpdateButton_Click;
+        _appUpdateButton.Visible = _appUpdateSupported;
 
         _gameFolderStatusLabel.SetBounds(12, 55, 455, 22);
         _gameFolderStatusLabel.Text = "DOOM Eternal root folder has not been selected.";
@@ -57,6 +57,8 @@ public sealed partial class MainForm : Form
         _passwordLabel.SetBounds(330, 92, 160, 20);
         _versionComboBox.SetBounds(12, 114, 140, 25);
         _versionComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        _versionComboBox.DrawMode = DrawMode.OwnerDrawFixed;
+        _versionComboBox.DrawItem += PaintVersionItem;
         _versionComboBox.IntegralHeight = false;
         _versionComboBox.DropDown += (_, _) =>
         {
@@ -72,9 +74,11 @@ public sealed partial class MainForm : Form
             _versionToolTip.SetToolTip(_versionComboBox, GetSelectedVersion()?.DisplayName ?? "");
             UpdateRequiredFieldsStatus();
         };
-        _steamUsernameTextBox.SetBounds(160, 114, 160, 25);
+        _steamUsernameTextBox.AutoSize = false;
+        _steamUsernameTextBox.SetBounds(160, 115, 152, 21);
         _steamUsernameTextBox.TextChanged += (_, _) => UpdateRequiredFieldsStatus();
-        _steamPasswordTextBox.SetBounds(330, 114, 160, 25);
+        _steamPasswordTextBox.AutoSize = false;
+        _steamPasswordTextBox.SetBounds(330, 115, 152, 21);
         _steamPasswordTextBox.UseSystemPasswordChar = true;
         _steamPasswordTextBox.TextChanged += (_, _) => UpdateRequiredFieldsStatus();
         _requiredFieldsLabel.SetBounds(500, 117, 208, 37);
@@ -82,12 +86,11 @@ public sealed partial class MainForm : Form
         _folderLabel.Text = "Patch Files Folder";
         _folderLabel.Font = new Font(Font, FontStyle.Bold);
         _folderLabel.SetBounds(12, 155, 590, 20);
-        _downpatchFolderTextBox.SetBounds(12, 177, 654, 25);
+        _downpatchFolderTextBox.AutoSize = false;
+        _downpatchFolderTextBox.SetBounds(12, 178, 642, 21);
         _downpatchFolderTextBox.Text = GetDefaultPatchFilesFolder();
         _downpatchFolderTextBox.TextChanged += (_, _) => UpdateRequiredFieldsStatus();
         _selectDownpatchFolderButton.SetBounds(674, 176, 34, 26);
-        _selectDownpatchFolderButton.Font = _settingsButton.Font;
-        _selectDownpatchFolderButton.Text = "\uED25";
         _selectDownpatchFolderButton.Click += SelectDownpatchFolderButton_Click;
         _startButton.SetBounds(12, 216, 112, 34);
         _startButton.Text = "Downpatch";
@@ -101,6 +104,10 @@ public sealed partial class MainForm : Form
         _downloadAllFilesRadioButton.Checked = false;
         _downloadAllFilesRadioButton.Enabled = true;
         _downloadAllFilesRadioButton.CheckedChanged += DownloadMode_CheckedChanged;
+        var modeStatusFont = new Font(Font.FontFamily, 8.25F);
+        _downloadAllFilesRadioButton.CheckedChanged += (_, _) =>
+            _gameFolderStatusLabel.Font = _downloadAllFilesRadioButton.Checked ? modeStatusFont : Font;
+        _gameFolderStatusLabel.Disposed += (_, _) => modeStatusFont.Dispose();
         _downloadAllFilesRadioButton.Paint += PaintModeRadioButton;
         _patchExistingRadioButton.SetBounds(173, 2, 145, 30);
         _patchExistingRadioButton.Text = "Downpatch";
@@ -119,8 +126,6 @@ public sealed partial class MainForm : Form
         _consoleLabel.Font = new Font(Font, FontStyle.Bold);
         _consoleLabel.SetBounds(12, 261, 120, 20);
         _copyLogButton.SetBounds(680, 256, 28, 27);
-        _copyLogButton.Font = new Font("Segoe MDL2 Assets", 12F);
-        _copyLogButton.Text = "\uE77F";
         _copyLogButton.Click += CopyLogButton_Click;
         _consoleBox.SetBounds(12, 287, 696, 125);
         _consoleBox.Multiline = true;
@@ -140,11 +145,9 @@ public sealed partial class MainForm : Form
         _restoreBackupButton.Text = "Restore Backup";
         _restoreBackupButton.Click += RestoreBackupButton_Click;
         _openOutputFolderButton.SetBounds(670, 418, 38, 28);
-        _openOutputFolderButton.Font = _settingsButton.Font;
-        _openOutputFolderButton.Text = "\uEC51";
         _openOutputFolderButton.Click += OpenOutputFolderButton_Click;
         Controls.Add(_titleLabel);
-        Controls.Add(_subtitleLabel);
+        Controls.Add(_appUpdateButton);
         Controls.Add(_themeToggleButton);
         Controls.Add(_settingsButton);
         Controls.Add(_gameFolderStatusLabel);
@@ -153,11 +156,11 @@ public sealed partial class MainForm : Form
         Controls.Add(_loginLabel);
         Controls.Add(_passwordLabel);
         Controls.Add(_versionComboBox);
-        Controls.Add(_steamUsernameTextBox);
-        Controls.Add(_steamPasswordTextBox);
+        Controls.Add(new InputFrame(_steamUsernameTextBox, _loginLabel));
+        Controls.Add(new InputFrame(_steamPasswordTextBox, _passwordLabel));
         Controls.Add(_requiredFieldsLabel);
         Controls.Add(_folderLabel);
-        Controls.Add(_downpatchFolderTextBox);
+        Controls.Add(new InputFrame(_downpatchFolderTextBox, _folderLabel));
         Controls.Add(_selectDownpatchFolderButton);
         Controls.Add(_startButton);
         Controls.Add(_downloadModePanel);
@@ -171,12 +174,10 @@ public sealed partial class MainForm : Form
 
         foreach (Control control in Controls)
         {
-            if (control == _themeToggleButton)
-                control.Paint += PaintThemeToggleIcon;
+            if (IsToolbarIcon(control))
+                control.Paint += PaintToolbarIcon;
             else if (control == _validateFilesCheckBox)
                 control.Paint += PaintModeCheckBox;
-            else if (control is Button or CheckBox)
-                control.Paint += PaintDisabledControl;
         }
     }
 
@@ -184,93 +185,91 @@ public sealed partial class MainForm : Form
 
     #region Theme
 
-    private static void PaintDisabledControl(object? sender, PaintEventArgs e)
+    private void PaintVersionItem(object? sender, DrawItemEventArgs e)
     {
-        if (sender is not Control control || control.Enabled)
-            return;
+        bool closedField = (e.State & DrawItemState.ComboBoxEdit) != 0;
+        bool selected = (e.State & DrawItemState.Selected) != 0;
+        Color background = !closedField && selected ? SystemColors.Highlight : _versionComboBox.BackColor;
+        Color foreground = !_versionComboBox.Enabled ? SystemColors.GrayText :
+            !closedField && selected ? SystemColors.HighlightText : _versionComboBox.ForeColor;
+        using var fill = new SolidBrush(background);
+        e.Graphics.FillRectangle(fill, e.Bounds);
 
-        // WinForms ignores the text color on disabled controls, so draw the labels in a color that suits the theme
-        Color textColor = LerpColor(control.BackColor, control.ForeColor, 0.65);
-        if (control is Button button && button.Image is null)
+        if (e.Index >= 0 && e.Index < _versionComboBox.Items.Count)
         {
-            Rectangle content = Rectangle.Inflate(button.ClientRectangle, -1, -1);
-            using SolidBrush background = new(button.BackColor);
-            e.Graphics.FillRectangle(background, content);
-            TextRenderer.DrawText(e.Graphics, button.Text, button.Font, content, textColor,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
-                TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            string text = _versionComboBox.GetItemText(_versionComboBox.Items[e.Index]) ?? string.Empty;
+            TextRenderer.DrawText(e.Graphics, text, _versionComboBox.Font, e.Bounds, foreground,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
-        else if (control is CheckBox checkBox)
+
+        if (closedField && _versionComboBox.Focused && ShowFocusCues)
         {
-            PaintCheckBox(checkBox, e.Graphics, prominent: false);
+            using var focus = new Pen(foreground);
+            e.Graphics.DrawLine(focus, e.Bounds.Left + 2, e.Bounds.Bottom - 1,
+                e.Bounds.Right - 3, e.Bounds.Bottom - 1);
         }
+        else if (!closedField)
+            e.DrawFocusRectangle();
     }
 
     private static void PaintModeCheckBox(object? sender, PaintEventArgs e)
     {
         if (sender is CheckBox checkBox)
-            PaintCheckBox(checkBox, e.Graphics, prominent: false);
+            PaintCheckBox(checkBox, e.Graphics, drawFocus: false);
     }
 
-    private static void PaintModeRadioButton(object? sender, PaintEventArgs e)
+    private void PaintModeRadioButton(object? sender, PaintEventArgs e)
     {
         if (sender is not RadioButton radioButton)
             return;
         Color accent = radioButton.FlatAppearance.CheckedBackColor;
-        Color backgroundColor = LerpColor(radioButton.BackColor, radioButton.ForeColor, 0.05);
+        Color backgroundColor = LerpColor(radioButton.BackColor, radioButton.ForeColor, 0.055);
         if (radioButton.Enabled && radioButton.Checked)
-            backgroundColor = LerpColor(backgroundColor, accent, 0.14);
+            backgroundColor = LerpColor(backgroundColor, accent, 0.24);
+        if (radioButton.Enabled && radioButton.ClientRectangle.Contains(radioButton.PointToClient(MousePosition)))
+            backgroundColor = LerpColor(backgroundColor, radioButton.ForeColor,
+                radioButton.Capture && MouseButtons.HasFlag(MouseButtons.Left) ? 0.15 : 0.08);
         Color textColor = radioButton.Enabled ? radioButton.ForeColor : LerpColor(backgroundColor, radioButton.ForeColor, 0.65);
         Color outline = radioButton.Enabled && radioButton.Checked ? accent :
             LerpColor(backgroundColor, radioButton.ForeColor, radioButton.Enabled ? 0.35 : 0.2);
-        using SolidBrush background = new(backgroundColor);
-        using Pen frame = new(outline);
-        e.Graphics.FillRectangle(background, radioButton.ClientRectangle);
-        e.Graphics.DrawRectangle(frame, 0, 0, radioButton.Width - 1, radioButton.Height - 1);
+        ActionButton.PaintSurface(e.Graphics, radioButton, backgroundColor, LerpColor(backgroundColor, outline, 0.65),
+            radioButton.Focused && ShowFocusCues ? textColor : Color.Empty);
 
         float scale = radioButton.DeviceDpi / 96F;
-        int size = (int)Math.Round(18 * scale);
+        int size = (int)Math.Round(14 * scale);
         int inset = (int)Math.Round(8 * scale);
         Rectangle glyph = new(inset, (radioButton.Height - size) / 2, size - 1, size - 1);
         Color glyphColor = radioButton.Enabled && radioButton.Checked ? accent : LerpColor(backgroundColor, radioButton.ForeColor, 0.08);
         using SolidBrush fill = new(glyphColor);
         using Pen border = new(radioButton.Enabled && radioButton.Checked ? accent : LerpColor(backgroundColor, radioButton.ForeColor, 0.5));
+        var state = e.Graphics.Save();
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         e.Graphics.FillEllipse(fill, glyph);
         e.Graphics.DrawEllipse(border, glyph);
         if (radioButton.Checked)
         {
-            int innerInset = (int)Math.Round(5 * scale);
+            int innerInset = (int)Math.Round(4 * scale);
             using SolidBrush dot = new(radioButton.Enabled ? Color.White : textColor);
             e.Graphics.FillEllipse(dot, Rectangle.Inflate(glyph, -innerInset, -innerInset));
         }
+        e.Graphics.Restore(state);
         Rectangle text = Rectangle.FromLTRB(glyph.Right + inset, 0, radioButton.Width - inset, radioButton.Height);
         TextRenderer.DrawText(e.Graphics, radioButton.Text, radioButton.Font, text, textColor,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-        if (radioButton.Enabled && radioButton.Focused)
-            ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(radioButton.ClientRectangle, -4, -4), textColor, backgroundColor);
     }
 
-    internal static void PaintCheckBox(CheckBox checkBox, Graphics graphics, bool prominent)
+    internal static void PaintCheckBox(CheckBox checkBox, Graphics graphics, bool drawFocus)
     {
         Color accent = checkBox.FlatAppearance.CheckedBackColor;
-        Color backgroundColor = prominent ? LerpColor(checkBox.BackColor, checkBox.ForeColor, 0.05) : checkBox.BackColor;
-        if (prominent && checkBox.Enabled && checkBox.Checked)
-            backgroundColor = LerpColor(backgroundColor, accent, 0.14);
+        Color backgroundColor = checkBox.BackColor;
         Color textColor = checkBox.Enabled ? checkBox.ForeColor : LerpColor(backgroundColor, checkBox.ForeColor, 0.65);
         using SolidBrush background = new(backgroundColor);
         graphics.FillRectangle(background, checkBox.ClientRectangle);
 
         float scale = checkBox.DeviceDpi / 96F;
-        if (prominent)
-        {
-            Color outline = checkBox.Enabled && checkBox.Checked ? accent :
-                LerpColor(backgroundColor, checkBox.ForeColor, checkBox.Enabled ? 0.35 : 0.2);
-            using Pen frame = new(outline);
-            graphics.DrawRectangle(frame, 0, 0, checkBox.Width - 1, checkBox.Height - 1);
-        }
-
-        int size = (int)Math.Round((prominent ? 18 : 13) * scale);
-        int inset = (int)Math.Round((prominent ? 8 : 1) * scale);
+        int size = (int)Math.Round(13 * scale);
+        int inset = (int)Math.Round(scale);
         Rectangle glyph = new(inset, (checkBox.Height - size) / 2, size - 1, size - 1);
         Color glyphColor = checkBox.Enabled && checkBox.Checked ? accent : LerpColor(backgroundColor, checkBox.ForeColor, 0.08);
         using SolidBrush fill = new(glyphColor);
@@ -289,12 +288,15 @@ public sealed partial class MainForm : Form
                     new PointF(glyph.Left + glyph.Width * 0.45F, glyph.Top + glyph.Height * 0.75F),
                     new PointF(glyph.Left + glyph.Width * 0.8F, glyph.Top + glyph.Height * 0.2F)]);
         }
-        Rectangle text = Rectangle.FromLTRB(glyph.Right + (int)Math.Round((prominent ? 8 : 5) * scale), 0,
-            checkBox.Width - (prominent ? inset : 0), checkBox.Height);
+        Rectangle text = Rectangle.FromLTRB(glyph.Right + (int)Math.Round(5 * scale), 0, checkBox.Width, checkBox.Height);
         TextRenderer.DrawText(graphics, checkBox.Text, checkBox.Font, text, textColor,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-        if (prominent && checkBox.Enabled && checkBox.Focused)
-            ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(checkBox.ClientRectangle, -4, -4), textColor, backgroundColor);
+        if (drawFocus && checkBox.Enabled && checkBox.Focused)
+        {
+            using Pen focus = new(textColor, Math.Max(1, scale));
+            int y = glyph.Bottom + (int)Math.Round(2 * scale);
+            graphics.DrawLine(focus, glyph.Left, y, glyph.Right, y);
+        }
     }
 
     internal readonly record struct ThemePalette(Color FormBack, Color TextColor, Color MutedTextColor, Color InputBack, Color InputFore, Color InputBorder, Color ButtonBack, Color ButtonFore, Color ButtonHover, Color ButtonDown, Color ErrorColor, Color SuccessColor, Color LogBack, Color LogFore, Color AccentColor);
@@ -336,7 +338,7 @@ public sealed partial class MainForm : Form
     private ThemePalette CaptureCurrentThemePalette()
     {
         ThemePalette fallback = GetThemePalette(_isDarkTheme);
-        return new ThemePalette(BackColor, ForeColor, fallback.MutedTextColor, _steamUsernameTextBox.BackColor, _steamUsernameTextBox.ForeColor, fallback.InputBorder, _copyLogButton.BackColor, _copyLogButton.ForeColor, fallback.ButtonHover, fallback.ButtonDown, fallback.ErrorColor, fallback.SuccessColor, _consoleBox.BackColor, _consoleBox.ForeColor, _downloadAllFilesRadioButton.FlatAppearance.CheckedBackColor);
+        return new ThemePalette(BackColor, ForeColor, fallback.MutedTextColor, _steamUsernameTextBox.BackColor, _steamUsernameTextBox.ForeColor, fallback.InputBorder, _restoreBackupButton.BackColor, _restoreBackupButton.ForeColor, fallback.ButtonHover, fallback.ButtonDown, fallback.ErrorColor, fallback.SuccessColor, _consoleBox.BackColor, _consoleBox.ForeColor, _downloadAllFilesRadioButton.FlatAppearance.CheckedBackColor);
     }
 
     internal static ThemePalette GetThemePalette(bool dark)
@@ -370,7 +372,7 @@ public sealed partial class MainForm : Form
         return new ThemePalette(LerpColor(from.FormBack, to.FormBack, amount), LerpColor(from.TextColor, to.TextColor, amount), LerpColor(from.MutedTextColor, to.MutedTextColor, amount), LerpColor(from.InputBack, to.InputBack, amount), LerpColor(from.InputFore, to.InputFore, amount), LerpColor(from.InputBorder, to.InputBorder, amount), LerpColor(from.ButtonBack, to.ButtonBack, amount), LerpColor(from.ButtonFore, to.ButtonFore, amount), LerpColor(from.ButtonHover, to.ButtonHover, amount), LerpColor(from.ButtonDown, to.ButtonDown, amount), LerpColor(from.ErrorColor, to.ErrorColor, amount), LerpColor(from.SuccessColor, to.SuccessColor, amount), LerpColor(from.LogBack, to.LogBack, amount), LerpColor(from.LogFore, to.LogFore, amount), LerpColor(from.AccentColor, to.AccentColor, amount));
     }
 
-    private static Color LerpColor(Color from, Color to, double amount)
+    internal static Color LerpColor(Color from, Color to, double amount)
     {
         int red = LerpByte(from.R, to.R, amount);
         int green = LerpByte(from.G, to.G, amount);
@@ -407,19 +409,13 @@ public sealed partial class MainForm : Form
         Invalidate(true);
     }
 
-    internal static void ApplyAccentButtonColors(Button button, ThemePalette palette, bool primary, bool cancelling = false)
-    {
-        Color accent = cancelling ? Color.FromArgb(206, 65, 70) : palette.AccentColor;
-        Color background = LerpColor(palette.FormBack, palette.TextColor, 0.05);
-        button.BackColor = LerpColor(background, accent, cancelling ? 0.48 : button.Enabled ? 0.14 : 0.06);
-        button.FlatAppearance.BorderColor = LerpColor(background, accent, primary ? 0.8 : 0.50);
-        button.ForeColor = palette.TextColor;
-        button.FlatAppearance.MouseOverBackColor = LerpColor(button.BackColor, accent, 0.16);
-        button.FlatAppearance.MouseDownBackColor = LerpColor(button.BackColor, accent, 0.28);
-    }
-
     private void ApplyThemeToControl(Control control, ThemePalette palette, bool dark)
     {
+        if (control is InputFrame field)
+        {
+            field.SetTheme(palette);
+            return;
+        }
         if (control is TextBox textBox)
         {
             bool isLog = ReferenceEquals(textBox, _consoleBox);
@@ -433,31 +429,25 @@ public sealed partial class MainForm : Form
             comboBox.ForeColor = palette.InputFore;
             comboBox.FlatStyle = FlatStyle.Flat;
         }
-        else if (control is Button button)
+        else if (control is ActionButton action)
+        {
+            ButtonTone tone = ButtonTone.Secondary;
+            if (action == _startButton)
+                tone = _isRunning && !_isRestoringBackup ? ButtonTone.Danger : ButtonTone.Primary;
+            else if (action == _copyLogButton || action == _openOutputFolderButton || action == _selectDownpatchFolderButton)
+                tone = ButtonTone.Quiet;
+            action.SetTheme(palette, tone);
+        }
+        else if (control is Button button && IsToolbarIcon(button))
         {
             button.UseVisualStyleBackColor = false;
-            button.BackColor = palette.ButtonBack;
-            button.ForeColor = palette.ButtonFore;
             button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 1;
-            button.FlatAppearance.BorderColor = palette.InputBorder;
-            button.FlatAppearance.MouseOverBackColor = palette.ButtonHover;
-            button.FlatAppearance.MouseDownBackColor = palette.ButtonDown;
+            button.FlatAppearance.BorderSize = 0;
             button.Cursor = Cursors.Hand;
-            if (button == _startButton || button == _restoreBackupButton ||
-                (button == _selectGameFolderButton && !_downloadAllFilesRadioButton.Checked))
-            {
-                bool cancelling = button == _startButton && _isRunning && !_isRestoringBackup;
-                ApplyAccentButtonColors(button, palette, primary: button == _startButton, cancelling: cancelling);
-            }
-            else if (button == _themeToggleButton || button == _settingsButton ||
-                button == _snowButton || button == _openOutputFolderButton)
-            {
-                button.ForeColor = Color.White;
-                button.BackColor = dark ? palette.ButtonBack : Color.FromArgb(77, 86, 99);
-                button.FlatAppearance.MouseOverBackColor = LerpColor(button.BackColor, Color.White, 0.14);
-                button.FlatAppearance.MouseDownBackColor = LerpColor(button.BackColor, Color.Black, 0.2);
-            }
+            button.BackColor = palette.FormBack;
+            button.ForeColor = button == _appUpdateButton ? palette.SuccessColor : palette.TextColor;
+            button.FlatAppearance.MouseOverBackColor = LerpColor(palette.FormBack, button.ForeColor, 0.10);
+            button.FlatAppearance.MouseDownBackColor = LerpColor(palette.FormBack, button.ForeColor, 0.19);
         }
         else if (control is RadioButton radioButton)
         {
@@ -532,25 +522,69 @@ public sealed partial class MainForm : Form
 
     #region Icons
 
-    private void PaintThemeToggleIcon(object? sender, PaintEventArgs e)
+    private bool IsToolbarIcon(Control control) =>
+        control == _appUpdateButton || control == _themeToggleButton || control == _settingsButton;
+
+    private static readonly PointF[] SettingsOutline = CreateSettingsOutline();
+
+    private static PointF[] CreateSettingsOutline()
     {
-        var button = _themeToggleButton;
+        const int teeth = 6;
+        ReadOnlySpan<(float Angle, float Radius)> tooth = [(-21, 5.8f), (-12, 8.3f), (12, 8.3f), (21, 5.8f)];
+        var outline = new PointF[teeth * tooth.Length];
+        int index = 0;
+        for (int i = 0; i < teeth; i++)
+        {
+            foreach (var (offset, radius) in tooth)
+            {
+                float angle = (i * 60 - 90 + offset) * MathF.PI / 180;
+                var (y, x) = MathF.SinCos(angle);
+                outline[index++] = new PointF(radius * x, radius * y);
+            }
+        }
+        return outline;
+    }
+
+    private void PaintToolbarIcon(object? sender, PaintEventArgs e)
+    {
+        if (sender is not Button button) return;
         Color ink = button.Enabled ? button.ForeColor : LerpColor(button.BackColor, button.ForeColor, 0.55);
-        using var brush = new SolidBrush(ink);
         var g = e.Graphics;
+        bool hovered = button.ClientRectangle.Contains(button.PointToClient(Cursor.Position));
+        bool pressed = hovered && button.Capture && MouseButtons.HasFlag(MouseButtons.Left);
+        Color surface = button.Enabled && hovered
+            ? (pressed ? button.FlatAppearance.MouseDownBackColor : button.FlatAppearance.MouseOverBackColor)
+            : button.BackColor;
+        ActionButton.PaintSurface(g, button, surface, surface,
+            button.Focused && ShowFocusCues ? ink : Color.Empty, inset: 2);
         var state = g.Save();
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float scale = button.DeviceDpi / 96f;
         g.TranslateTransform((button.ClientSize.Width - 1) / 2f, (button.ClientSize.Height - 1) / 2f);
         g.ScaleTransform(scale, scale);
 
-        if (_targetDarkTheme)
+        using var stroke = new Pen(ink, button == _appUpdateButton ? 2.2f : 1.6f)
         {
-            g.FillEllipse(brush, -3.8f, -3.8f, 7.6f, 7.6f);
-            using var ray = new Pen(ink, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
+        };
+        if (button == _appUpdateButton)
+        {
+            g.DrawLine(stroke, 0, -8, 0, 2.6f);
+            PointF[] arrow = [new(-5, -1.5f), new(0, 3.5f), new(5, -1.5f)];
+            g.DrawLines(stroke, arrow);
+            g.DrawLine(stroke, -6, 8, 6, 8);
+        }
+        else if (button == _settingsButton)
+        {
+            g.DrawPolygon(stroke, SettingsOutline);
+            g.DrawEllipse(stroke, -2.6f, -2.6f, 5.2f, 5.2f);
+        }
+        else if (_targetDarkTheme)
+        {
+            g.DrawEllipse(stroke, -3.6f, -3.6f, 7.2f, 7.2f);
             for (int i = 0; i < 8; i++)
             {
-                g.DrawLine(ray, 0, -6.4f, 0, -8.4f);
+                g.DrawLine(stroke, 0, -6.3f, 0, -8.2f);
                 g.RotateTransform(45);
             }
         }
@@ -560,7 +594,7 @@ public sealed partial class MainForm : Form
             crescent.AddArc(-8, -8, 16, 16, 20, 250);
             crescent.AddBezier(0f, -8f, -3.6f, -2.3f, 1f, 4.7f, 7.52f, 2.74f);
             crescent.CloseFigure();
-            g.FillPath(brush, crescent);
+            g.DrawPath(stroke, crescent);
         }
         g.Restore(state);
     }
@@ -614,6 +648,7 @@ public sealed partial class MainForm : Form
     {
         _userSettings.Language = settingsForm.SelectedLanguage;
         _userSettings.CreateBackup = settingsForm.CreateBackup;
+        _userSettings.ShowSeasonalSnow = settingsForm.ShowSeasonalSnow;
         _userSettings.RememberGameFolder = settingsForm.RememberGameFolder;
         _userSettings.GameFolder = settingsForm.RememberGameFolder ? _doomRootFolder ?? _userSettings.GameFolder : "";
         _userSettings.RememberSteamAccount = settingsForm.RememberSteamAccount;
@@ -643,6 +678,7 @@ public sealed partial class MainForm : Form
         SetButtonHint(_restoreBackupButton, T(language, "RestoreHint"));
         SetButtonHint(_openOutputFolderButton, T(language, "OpenFolder"));
         SetButtonHint(_settingsButton, T(language, "SettingsHint"));
+        RefreshAppUpdateButton();
         UpdateThemeToggleHint();
         UpdateActionButton();
         UpdateSeasonControls();
@@ -684,6 +720,10 @@ public sealed partial class MainForm : Form
             ["AppUpdateNoNotes"] = "No release notes were published for this version.",
             ["AppUpdateInstalled"] = "Installed version: {0}",
             ["AppUpdateNow"] = "Update now",
+            ["AppUpdateCheckHint"] = "Check for and install an EternalDownpatcher update",
+            ["AppUpdateInstallHint"] = "Install EternalDownpatcher {0}",
+            ["AppUpdateChecking"] = "Checking for an EternalDownpatcher update…",
+            ["AppUpdateCurrent"] = "No EternalDownpatcher update is available.",
             ["AppUpdateLater"] = "Later",
             ["AppUpdateDownload"] = "Downloading EternalDownpatcher…",
             ["AppUpdateVerify"] = "Verifying the new version…",
@@ -744,8 +784,6 @@ public sealed partial class MainForm : Form
             ["SettingsHint"] = "Settings",
             ["SwitchToLightTheme"] = "Switch to light theme",
             ["SwitchToDarkTheme"] = "Switch to dark theme",
-            ["SnowOff"] = "Turn snow off",
-            ["SnowOn"] = "Turn snow on",
             ["ShakeTree"] = "Shake the tree",
             ["CancelAction"] = "Cancel",
             ["CancellingAction"] = "Cancelling…",
@@ -838,6 +876,10 @@ public sealed partial class MainForm : Form
             ["AppUpdateNoNotes"] = "У этой версии нет описания изменений.",
             ["AppUpdateInstalled"] = "Установленная версия: {0}",
             ["AppUpdateNow"] = "Обновить сейчас",
+            ["AppUpdateCheckHint"] = "Проверить и установить обновление EternalDownpatcher",
+            ["AppUpdateInstallHint"] = "Установить EternalDownpatcher {0}",
+            ["AppUpdateChecking"] = "Проверяем обновления EternalDownpatcher…",
+            ["AppUpdateCurrent"] = "Доступных обновлений EternalDownpatcher нет.",
             ["AppUpdateLater"] = "Позже",
             ["AppUpdateDownload"] = "Скачивание EternalDownpatcher…",
             ["AppUpdateVerify"] = "Проверка новой версии…",
@@ -898,8 +940,6 @@ public sealed partial class MainForm : Form
             ["SettingsHint"] = "Настройки",
             ["SwitchToLightTheme"] = "Переключить на светлую тему",
             ["SwitchToDarkTheme"] = "Переключить на тёмную тему",
-            ["SnowOff"] = "Выключить снег",
-            ["SnowOn"] = "Включить снег",
             ["ShakeTree"] = "Потрясти ёлочку",
             ["CancelAction"] = "Отмена",
             ["CancellingAction"] = "Отменяется…",
@@ -992,6 +1032,10 @@ public sealed partial class MainForm : Form
             ["AppUpdateNoNotes"] = "No se publicaron notas para esta versión.",
             ["AppUpdateInstalled"] = "Versión instalada: {0}",
             ["AppUpdateNow"] = "Actualizar ahora",
+            ["AppUpdateCheckHint"] = "Buscar e instalar una actualización de EternalDownpatcher",
+            ["AppUpdateInstallHint"] = "Instalar EternalDownpatcher {0}",
+            ["AppUpdateChecking"] = "Buscando una actualización de EternalDownpatcher…",
+            ["AppUpdateCurrent"] = "No hay actualizaciones disponibles para EternalDownpatcher.",
             ["AppUpdateLater"] = "Más tarde",
             ["AppUpdateDownload"] = "Descargando EternalDownpatcher…",
             ["AppUpdateVerify"] = "Verificando la nueva versión…",
@@ -1052,8 +1096,6 @@ public sealed partial class MainForm : Form
             ["SettingsHint"] = "Ajustes",
             ["SwitchToLightTheme"] = "Cambiar al tema claro",
             ["SwitchToDarkTheme"] = "Cambiar al tema oscuro",
-            ["SnowOff"] = "Desactivar nieve",
-            ["SnowOn"] = "Activar nieve",
             ["ShakeTree"] = "Agitar el árbol",
             ["CancelAction"] = "Cancelar",
             ["CancellingAction"] = "Cancelando…",

@@ -664,6 +664,7 @@ public sealed partial class MainForm : Form
         _openOutputFolderButton.Enabled = !isRunning;
         _themeToggleButton.Enabled = !isRunning;
         _settingsButton.Enabled = !isRunning;
+        RefreshAppUpdateButton();
         UpdateBackupMode();
     }
 

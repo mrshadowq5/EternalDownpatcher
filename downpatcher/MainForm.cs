@@ -26,7 +26,6 @@ public sealed partial class MainForm : Form
     private readonly Button _themeToggleButton = new();
     private readonly Button _settingsButton = new();
     private readonly Label _titleLabel = new();
-    private readonly Label _subtitleLabel = new();
     private readonly Label _versionLabel = new();
     private readonly Label _loginLabel = new();
     private readonly Label _passwordLabel = new();
@@ -36,10 +35,10 @@ public sealed partial class MainForm : Form
     private readonly TextBox _steamUsernameTextBox = new();
     private readonly TextBox _steamPasswordTextBox = new();
     private readonly TextBox _downpatchFolderTextBox = new();
-    private readonly Button _startButton = new();
-    private readonly Button _selectGameFolderButton = new();
-    private readonly Button _selectDownpatchFolderButton = new();
-    private readonly Button _copyLogButton = new();
+    private readonly ActionButton _startButton = new();
+    private readonly ActionButton _selectGameFolderButton = new();
+    private readonly ActionButton _selectDownpatchFolderButton = new(ButtonGlyph.Folder);
+    private readonly ActionButton _copyLogButton = new(ButtonGlyph.Copy);
     private readonly Panel _downloadModePanel = new();
     private readonly RadioButton _downloadAllFilesRadioButton = new();
     private readonly RadioButton _patchExistingRadioButton = new();
@@ -51,8 +50,8 @@ public sealed partial class MainForm : Form
     private readonly Label _requiredFieldsLabel = new();
     private readonly TextBox _consoleBox = new();
     private readonly Label _folderLabel = new();
-    private readonly Button _openOutputFolderButton = new();
-    private readonly Button _restoreBackupButton = new();
+    private readonly ActionButton _openOutputFolderButton = new(ButtonGlyph.OpenFolder);
+    private readonly ActionButton _restoreBackupButton = new();
     private readonly ProgressBar _restoreProgressBar = new();
     private bool _isRestoringBackup;
     private readonly System.Windows.Forms.Timer _themeTransitionTimer = new();
@@ -76,7 +75,15 @@ public sealed partial class MainForm : Form
     }
 
     internal MainForm(UserSettings userSettings, Func<UserSettings, bool> saveSettings)
+        : this(userSettings, saveSettings, DepotDownloaderSetup.CreateClient,
+            new AppUpdateRetry(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "EternalDownpatcher", "app-update"))) { }
+
+    internal MainForm(UserSettings userSettings, Func<UserSettings, bool> saveSettings,
+        Func<HttpClient> createAppUpdateClient, AppUpdateRetry appUpdateRetry)
     {
+        _createAppUpdateClient = createAppUpdateClient;
+        _appUpdateRetry = appUpdateRetry;
         _userSettings = userSettings;
         _saveSettings = saveSettings;
         Text = "EternalDownpatcher";
@@ -117,13 +124,15 @@ public sealed partial class MainForm : Form
             WriteLog(L("SelectRootFolderLog"));
         WriteLog(LF("WorkingFolderLog", GetAppWorkingFolder()));
         WriteLog(LF("DefaultPatchFolderLog", GetDefaultPatchFilesFolder()));
-        _appUpdateTimer.Tick += ShowPendingAppUpdate;
+        _appUpdateTimer.Tick += InstallPendingAppUpdate;
         _depotUpdateTimer.Tick += ShowPendingDepotDownloaderUpdate;
-        Shown += async (_, _) =>
-        {
-            ActiveControl = _startButton;
-            await Task.WhenAll(UpdateVersionDataAsync(), CheckDepotDownloaderUpdateAsync(), CheckAppUpdateAsync());
-        };
+        Shown += MainForm_Shown;
+    }
+
+    private async void MainForm_Shown(object? sender, EventArgs e)
+    {
+        ActiveControl = _startButton;
+        await Task.WhenAll(UpdateVersionDataAsync(), CheckDepotDownloaderUpdateAsync(), CheckAppUpdateAsync());
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
