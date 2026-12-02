@@ -26,26 +26,22 @@ internal sealed class SteamGuardForm : Form
         message.SetBounds(12, 12, 396, 58);
         _codeTextBox.SetBounds(12, 76, 396, 25);
         _codeTextBox.UseSystemPasswordChar = true;
-        _codeTextBox.BackColor = palette.InputBack;
-        _codeTextBox.ForeColor = ForeColor;
-        Button confirm = new() { Text = confirmText };
+        var codeField = new InputFrame(_codeTextBox, message);
+        codeField.SetTheme(palette);
+        ActionButton confirm = new() { Text = confirmText };
         confirm.SetBounds(202, 120, 100, 28);
         confirm.Click += (_, _) =>
         {
             if (Code.Length > 0)
                 DialogResult = DialogResult.OK;
         };
-        Button cancel = new() { Text = cancelText, DialogResult = DialogResult.Cancel };
+        ActionButton cancel = new() { Text = cancelText, DialogResult = DialogResult.Cancel };
         cancel.SetBounds(308, 120, 100, 28);
-        foreach (Button button in new[] { confirm, cancel })
-        {
-            button.BackColor = palette.ButtonBack;
-            button.ForeColor = ForeColor;
-            button.FlatStyle = FlatStyle.Flat;
-        }
+        confirm.SetTheme(palette, ButtonTone.Primary);
+        cancel.SetTheme(palette);
         AcceptButton = confirm;
         CancelButton = cancel;
-        Controls.AddRange([message, _codeTextBox, confirm, cancel]);
+        Controls.AddRange([message, codeField, confirm, cancel]);
         Shown += (_, _) => _codeTextBox.Focus();
     }
 }

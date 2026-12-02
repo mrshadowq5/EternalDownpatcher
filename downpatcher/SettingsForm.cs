@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.IO;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace EternalDownpatcher.WinForms;
@@ -17,28 +17,29 @@ public sealed class SettingsForm : Form
     }
 
     private readonly Panel _contentPanel = new ContentPanel();
+    private readonly TableLayoutPanel _rows = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, ColumnCount = 1 };
     private readonly MainForm? _seasonOwner;
     private readonly CheckBox _rememberAccountCheckBox = new();
-    private readonly Button _languageTabButton = new();
-    private readonly Button _downpatchTabButton = new();
-    private readonly Button _infoTabButton = new();
+    private readonly ActionButton _languageTabButton = new();
+    private readonly ActionButton _downpatchTabButton = new();
+    private readonly ActionButton _infoTabButton = new();
     private readonly ComboBox _languageComboBox = new();
     private readonly CheckBox _createBackupCheckBox = new();
     private readonly CheckBox _rememberGameFolder = new();
+    private readonly CheckBox _festiveSnow = new() { Name = "festiveSnow" };
+    internal bool ShowSeasonalSnow => _festiveSnow.Checked;
     public bool RememberGameFolder => _rememberGameFolder.Checked;
-    private readonly Button _okButton = new();
-    private readonly Button _cancelButton = new();
+    private readonly ActionButton _okButton = new();
+    private readonly ActionButton _cancelButton = new();
 
     private readonly bool _darkMode;
+    private readonly Font _headingFont;
     private string _currentPage = "downpatch";
 
     private Color _back;
     private Color _panel;
     private Color _input;
     private Color _text;
-    private Color _button;
-    private Color _buttonActive;
-    private Color _border;
     private Color _link;
 
     public string SelectedLanguage { get; private set; }
@@ -52,6 +53,7 @@ public sealed class SettingsForm : Form
     {
         _seasonOwner = seasonOwner;
         _darkMode = settings.DarkMode;
+        _festiveSnow.Checked = settings.ShowSeasonalSnow;
         _rememberAccountCheckBox.Checked = settings.RememberSteamAccount;
         _rememberAccountCheckBox.Click += (_, _) =>
         {
@@ -66,12 +68,14 @@ public sealed class SettingsForm : Form
             : settings.Language;
 
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(460, 360);
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(400, 266);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         Font = new Font("Segoe UI", 9F);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        _headingFont = new Font(Font, FontStyle.Bold);
 
         SetColors();
         InitializeSocialIcons();
@@ -82,6 +86,7 @@ public sealed class SettingsForm : Form
         AcceptButton = _okButton;
         CancelButton = _cancelButton;
         _seasonOwner?.AttachSettingsSnow(this);
+        if (_seasonOwner != null) _seasonOwner.SeasonChanged += UpdateSnowOption;
     }
 
     private void SetColors()
@@ -91,13 +96,11 @@ public sealed class SettingsForm : Form
         _panel = _darkMode ? Color.FromArgb(30, 34, 41) : Color.FromArgb(214, 219, 222);
         _input = palette.InputBack;
         _text = palette.TextColor;
-        _button = palette.ButtonBack;
-        _buttonActive = _darkMode ? Color.FromArgb(55, 62, 75) : palette.ButtonDown;
-        _border = palette.InputBorder;
         _link = _darkMode ? Color.FromArgb(77, 163, 255) : palette.AccentColor;
         _createBackupCheckBox.FlatAppearance.CheckedBackColor = palette.AccentColor;
         _rememberGameFolder.FlatAppearance.CheckedBackColor = palette.AccentColor;
         _rememberAccountCheckBox.FlatAppearance.CheckedBackColor = palette.AccentColor;
+        _festiveSnow.FlatAppearance.CheckedBackColor = palette.AccentColor;
     }
 
     private void BuildInterface()
@@ -105,39 +108,40 @@ public sealed class SettingsForm : Form
         BackColor = _back;
         ForeColor = _text;
 
-        Panel topPanel = new()
+        FlowLayoutPanel topPanel = new()
         {
             Dock = DockStyle.Top,
-            Height = 42,
+            Height = 35,
             BackColor = _back,
-            Padding = new Padding(10, 8, 10, 0)
+            WrapContents = false,
+            Padding = new Padding(10, 5, 10, 0)
         };
 
-        _languageTabButton.SetBounds(118, 8, 118, 28);
         _languageTabButton.Click += (_, _) => ShowLanguagePage();
-
-        _downpatchTabButton.SetBounds(10, 8, 104, 28);
         _downpatchTabButton.Click += (_, _) => ShowDownpatchPage();
-        _infoTabButton.SetBounds(240, 8, 70, 28);
         _infoTabButton.Click += (_, _) => ShowInfoPage();
 
-        StyleButton(_languageTabButton, false);
-        StyleButton(_downpatchTabButton, false);
-        StyleButton(_infoTabButton, false);
+        foreach (var tab in new[] { _downpatchTabButton, _languageTabButton, _infoTabButton })
+        {
+            tab.AutoSize = true;
+            tab.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            tab.MinimumSize = new Size(0, 25);
+            tab.Margin = new Padding(0, 0, 3, 0);
+            tab.Padding = new Padding(7, 0, 7, 0);
+            StyleButton(tab, false);
+            topPanel.Controls.Add(tab);
+        }
 
-        topPanel.Controls.Add(_downpatchTabButton);
-        topPanel.Controls.Add(_languageTabButton);
-        topPanel.Controls.Add(_infoTabButton);
-
-        foreach (var option in new[] { _createBackupCheckBox, _rememberGameFolder, _rememberAccountCheckBox })
+        foreach (var option in new[] { _createBackupCheckBox, _rememberGameFolder, _rememberAccountCheckBox, _festiveSnow })
         {
             option.BackColor = _panel;
             option.ForeColor = _text;
-            option.Font = new Font(Font, FontStyle.Bold);
+            option.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             option.FlatStyle = FlatStyle.Flat;
             option.Cursor = Cursors.Hand;
-            option.Paint += (_, e) => MainForm.PaintCheckBox(option, e.Graphics, prominent: true);
+            option.Paint += (_, e) => MainForm.PaintCheckBox(option, e.Graphics, drawFocus: ShowFocusCues);
         }
+        _festiveSnow.Paint += PaintFestiveSnowflake;
         // Load the saved choice before listening for edits
         _createBackupCheckBox.Checked = CreateBackup;
         _createBackupCheckBox.CheckedChanged += (_, _) => CreateBackup = _createBackupCheckBox.Checked;
@@ -145,32 +149,34 @@ public sealed class SettingsForm : Form
         Panel bottomPanel = new()
         {
             Dock = DockStyle.Bottom,
-            Height = 58,
+            Height = 40,
             BackColor = _back,
-            Padding = new Padding(12)
+            Padding = new Padding(10, 7, 10, 7)
         };
 
         FlowLayoutPanel buttonsPanel = new()
         {
             Dock = DockStyle.Right,
-            Width = 190,
+            Width = 160,
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
             BackColor = _back
         };
 
-        _cancelButton.Size = new Size(85, 30);
+        _cancelButton.Size = new Size(72, 25);
+        _cancelButton.Margin = new Padding(4, 0, 0, 0);
         _cancelButton.Click += (_, _) =>
         {
             DialogResult = DialogResult.Cancel;
             Close();
         };
 
-        _okButton.Size = new Size(85, 30);
+        _okButton.Size = _cancelButton.Size;
+        _okButton.Margin = _cancelButton.Margin;
         _okButton.Click += OkButton_Click;
 
-        StyleButton(_okButton, false);
-        StyleButton(_cancelButton, false);
+        _okButton.SetTheme(MainForm.GetThemePalette(_darkMode), ButtonTone.Primary);
+        _cancelButton.SetTheme(MainForm.GetThemePalette(_darkMode));
 
         buttonsPanel.Controls.Add(_cancelButton);
         buttonsPanel.Controls.Add(_okButton);
@@ -178,11 +184,27 @@ public sealed class SettingsForm : Form
 
         _contentPanel.Dock = DockStyle.Fill;
         _contentPanel.BackColor = _panel;
-        _contentPanel.Padding = new Padding(20);
+        _contentPanel.Padding = new Padding(14, 9, 14, 6);
+        _rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _contentPanel.Controls.Add(_rows);
 
         Controls.Add(_contentPanel);
         Controls.Add(bottomPanel);
         Controls.Add(topPanel);
+    }
+
+    private void AddRow(Control control, int gap = 0, int indent = 0)
+    {
+        control.Margin = new Padding(LogicalToDeviceUnits(indent), 0, 0, LogicalToDeviceUnits(gap));
+        if (control is CheckBox) control.Height = LogicalToDeviceUnits(24);
+        _rows.Controls.Add(control, 0, _rows.Controls.Count);
+    }
+
+    private Label PageLabel(string text, bool heading = false)
+    {
+        var label = new Label { AutoSize = true, Dock = DockStyle.Fill, Text = text, ForeColor = _text, UseMnemonic = false };
+        if (heading) label.Font = _headingFont;
+        return label;
     }
 
     private void ShowLanguagePage()
@@ -194,18 +216,8 @@ public sealed class SettingsForm : Form
         StyleButton(_downpatchTabButton, false);
         StyleButton(_infoTabButton, false);
 
-        Label languageLabel = new()
-        {
-            Text = T("ApplicationLanguage"),
-            AutoSize = false,
-            ForeColor = _text,
-            BackColor = _panel,
-            Font = new Font("Segoe UI", 9F, FontStyle.Bold)
-        };
-
-        languageLabel.SetBounds(20, 18, 250, 22);
-
-        _languageComboBox.SetBounds(20, 50, 240, 28);
+        _languageComboBox.Width = LogicalToDeviceUnits(175);
+        _languageComboBox.Anchor = AnchorStyles.Left;
         _languageComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
         _languageComboBox.BackColor = _input;
         _languageComboBox.ForeColor = _text;
@@ -213,29 +225,50 @@ public sealed class SettingsForm : Form
 
         if (_languageComboBox.Items.Count == 0)
         {
-            _languageComboBox.Items.Add(new LanguageItem("en", "English"));
+            var english = new LanguageItem("en", "English");
+            _languageComboBox.Items.Add(english);
             _languageComboBox.Items.Add(new LanguageItem("ru", "Русский"));
             _languageComboBox.Items.Add(new LanguageItem("es", "Español"));
+            var language = _languageComboBox.Items.Cast<LanguageItem>().FirstOrDefault(item =>
+                string.Equals(item.Code, SelectedLanguage, StringComparison.OrdinalIgnoreCase)) ?? english;
+            _languageComboBox.SelectedItem = language;
+            SelectedLanguage = language.Code;
             _languageComboBox.SelectedIndexChanged += LanguageComboBox_SelectedIndexChanged;
         }
 
-        for (int i = 0; i < _languageComboBox.Items.Count; i++)
-        {
-            if (_languageComboBox.Items[i] is LanguageItem item &&
-                string.Equals(item.Code, SelectedLanguage, StringComparison.OrdinalIgnoreCase))
-            {
-                _languageComboBox.SelectedIndex = i;
-                break;
-            }
-        }
+        AddRow(PageLabel(T("ApplicationLanguage"), heading: true), gap: 3);
+        AddRow(_languageComboBox, gap: 8);
+        _festiveSnow.AccessibleName = T("SeasonalSnow");
+        _festiveSnow.AccessibleDescription = T("FestiveSnowDescription");
+        UpdateSnowOption();
+    }
 
-        if (_languageComboBox.SelectedIndex < 0)
-        {
-            _languageComboBox.SelectedIndex = 0;
-        }
+    private void UpdateSnowOption()
+    {
+        if (_currentPage != "language") return;
+        bool inSeason = _seasonOwner?.IsFestive ?? MainForm.IsFestiveDate(DateTime.Today);
+        if (!inSeason) _rows.Controls.Remove(_festiveSnow);
+        else if (_festiveSnow.Parent is null) AddRow(_festiveSnow);
+    }
 
-        _contentPanel.Controls.Add(languageLabel);
-        _contentPanel.Controls.Add(_languageComboBox);
+    private void PaintFestiveSnowflake(object? sender, PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var state = g.Save();
+        float dpi = _festiveSnow.DeviceDpi / 96f;
+        g.TranslateTransform(35 * dpi, (_festiveSnow.ClientSize.Height - 1) / 2f);
+        g.ScaleTransform(0.78f * dpi, 0.78f * dpi);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var pen = new Pen(MainForm.GetThemePalette(_darkMode).MutedTextColor, 1.6f)
+            { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        PointF[] fork = [new(-2.7f, -6.5f), new(0, -4), new(2.7f, -6.5f)];
+        for (int arm = 0; arm < 6; arm++)
+        {
+            g.DrawLine(pen, 0, 0, 0, -8.5f);
+            g.DrawLines(pen, fork);
+            g.RotateTransform(60);
+        }
+        g.Restore(state);
     }
 
     private void ShowDownpatchPage()
@@ -246,32 +279,16 @@ public sealed class SettingsForm : Form
         StyleButton(_downpatchTabButton, true);
         StyleButton(_infoTabButton, false);
 
-        Label heading = new()
-        {
-            Text = T("DownpatchSettings"),
-            ForeColor = _text,
-            BackColor = _panel,
-            Font = new Font(Font, FontStyle.Bold)
-        };
-        heading.SetBounds(20, 18, 400, 24);
         _createBackupCheckBox.Text = T("CreateBackup");
-        _createBackupCheckBox.SetBounds(20, 54, 400, 34);
-        Label note = new()
-        {
-            Text = T("BackupSettingsNote"),
-            ForeColor = _text,
-            BackColor = _panel
-        };
         _rememberAccountCheckBox.Text = T("RememberAccount");
-        note.SetBounds(20, 92, 400, 40);
         _rememberGameFolder.Text = T("RememberGameFolder");
-        _rememberGameFolder.SetBounds(20, 138, 400, 34);
-        _rememberAccountCheckBox.SetBounds(20, 179, 400, 34);
-        _contentPanel.Controls.Add(_rememberGameFolder);
-        _contentPanel.Controls.Add(heading);
-        _contentPanel.Controls.Add(_createBackupCheckBox);
-        _contentPanel.Controls.Add(note);
-        _contentPanel.Controls.Add(_rememberAccountCheckBox);
+        AddRow(PageLabel(T("DownpatchSettings"), heading: true), gap: 3);
+        AddRow(_createBackupCheckBox);
+        var note = PageLabel(T("BackupSettingsNote"));
+        note.ForeColor = MainForm.GetThemePalette(_darkMode).MutedTextColor;
+        AddRow(note, gap: 4, indent: 20);
+        AddRow(_rememberGameFolder);
+        AddRow(_rememberAccountCheckBox);
     }
 
     private void ShowInfoPage()
@@ -283,56 +300,27 @@ public sealed class SettingsForm : Form
         StyleButton(_downpatchTabButton, false);
         StyleButton(_infoTabButton, true);
 
-        Label versionLabel = new()
-        {
-            Text = $"EternalDownpatcher {MainForm.AppVersion}",
-            AutoSize = false,
-            ForeColor = _text,
-            BackColor = Color.Transparent,
-            Font = new Font("Segoe UI", 9F, FontStyle.Bold)
-        };
-
-        versionLabel.SetBounds(20, 18, 360, 24);
+        var versionLabel = PageLabel($"EternalDownpatcher {MainForm.AppVersion}", heading: true);
+        AddRow(versionLabel, gap: 4);
 
         Control githubLink = CreateSocialLink(
             Random.Shared.Next(1000) < 8
             ? "claim your 3000 robux here"
             : "GitHub repo",
             "https://github.com/mrshadowq5/EternalDownpatcher",
-            _githubLogo,
-            58);
-
-        Label helpLabel = new()
-        {
-            Text = T("HelpText"),
-            AutoSize = false,
-            ForeColor = _text,
-            BackColor = Color.Transparent
-        };
-
-        helpLabel.SetBounds(20, 98, 390, 48);
+            _githubLogo);
+        AddRow(githubLink, gap: 4);
+        AddRow(PageLabel(T("HelpText")), gap: 4);
 
         Control mdsr = CreateSocialLink(
             "MDSR Discord",
             "https://discord.gg/dtDa9VZ",
-            _discordLogo,
-            154);
-
-        Label contactLabel = new()
-        {
-            Text = T("Contact"),
-            AutoSize = false,
-            ForeColor = _text,
-            BackColor = Color.Transparent
-        };
-
-        contactLabel.SetBounds(20, 194, 360, 24);
-
-        _contentPanel.Controls.Add(versionLabel);
-        _contentPanel.Controls.Add(githubLink);
-        _contentPanel.Controls.Add(helpLabel);
-        _contentPanel.Controls.Add(mdsr);
-        _contentPanel.Controls.Add(contactLabel);
+            _discordLogo);
+        AddRow(mdsr, gap: 3);
+        // Keep the seasonal tree's corner free when the contact text wraps.
+        var contact = PageLabel(T("Contact"));
+        contact.MaximumSize = new Size(LogicalToDeviceUnits(305), 0);
+        AddRow(contact);
         _seasonOwner?.AttachSeason(_contentPanel, versionLabel, SelectedLanguage);
     }
 
@@ -381,17 +369,8 @@ public sealed class SettingsForm : Form
         Close();
     }
 
-    private void StyleButton(Button button, bool active)
-    {
-        button.UseVisualStyleBackColor = false;
-        button.FlatStyle = FlatStyle.Flat;
-        button.BackColor = active ? _buttonActive : _button;
-        button.ForeColor = _text;
-        button.FlatAppearance.BorderColor = active && !_darkMode ? _link : _border;
-        button.FlatAppearance.MouseOverBackColor = _buttonActive;
-        button.FlatAppearance.MouseDownBackColor = _button;
-        button.Cursor = Cursors.Hand;
-    }
+    private void StyleButton(ActionButton button, bool active) =>
+        button.SetTheme(MainForm.GetThemePalette(_darkMode), active ? ButtonTone.Selected : ButtonTone.Quiet);
 
     private string T(string key)
     {
@@ -405,6 +384,8 @@ public sealed class SettingsForm : Form
             ["Info"] = "Info",
             ["Cancel"] = "Cancel",
             ["ApplicationLanguage"] = "Application language",
+            ["SeasonalSnow"] = "Seasonal snow",
+            ["FestiveSnowDescription"] = "Show falling snow from December 15 through January 7.",
             ["RememberAccount"] = "Remember Steam account name",
             ["RememberAccountWarningTitle"] = "Before applying settings",
             ["RememberAccountOnWarning"] = "If you share the app along with your settings.json file, the recipient can read your Steam account name.",
@@ -423,6 +404,8 @@ public sealed class SettingsForm : Form
             ["Info"] = "Инфо",
             ["Cancel"] = "Отмена",
             ["ApplicationLanguage"] = "Язык приложения",
+            ["SeasonalSnow"] = "Сезонный снег",
+            ["FestiveSnowDescription"] = "Показывать падающий снег с 15 декабря по 7 января.",
             ["RememberAccount"] = "Запоминать логин Steam",
             ["RememberAccountWarningTitle"] = "на свой страх и риск",
             ["RememberAccountOnWarning"] = "Если отправить программу вместе со своим файлом settings.json, получатель сможет прочитать ваш логин Steam.",
@@ -441,6 +424,8 @@ public sealed class SettingsForm : Form
             ["Info"] = "Info",
             ["Cancel"] = "Cancelar",
             ["ApplicationLanguage"] = "Idioma de la aplicación",
+            ["SeasonalSnow"] = "Nieve de temporada",
+            ["FestiveSnowDescription"] = "Mostrar nieve del 15 de diciembre al 7 de enero.",
             ["RememberAccount"] = "Recordar el nombre de la cuenta de Steam",
             ["RememberAccountWarningTitle"] = "WARNINGGG",
             ["RememberAccountOnWarning"] = "Si envías el programa junto con tu archivo settings.json, quien lo reciba podrá ver tu nombre de cuenta de Steam.",
@@ -490,33 +475,15 @@ public sealed class SettingsForm : Form
 
     private void InitializeSocialIcons()
     {
-        _githubLogo = TryLoadSocialIcon(_darkMode ? "github-white.png" : "github-black.png");
-        _discordLogo = TryLoadSocialIcon("verify_your_age.png");
+        _githubLogo = MainForm.LoadUiBitmap(_darkMode ? "github-mark-white.png" : "github-mark.png");
+        _discordLogo = MainForm.LoadUiBitmap("discord-clyde.png");
     }
 
-    private static Image? TryLoadSocialIcon(string fileName)
+    private Control CreateSocialLink(string text, string url, Image? logo)
     {
-        try
-        {
-            string path = Path.Combine(AppContext.BaseDirectory, "assets", fileName);
-            using Image source = Image.FromFile(path);
-            // Copy the image so Windows can release the original file
-            return new Bitmap(source);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException)
-        {
-            // The link still works without its icon
-            return null;
-        }
-    }
-
-    private Control CreateSocialLink(string text, string url, Image? logo, int top)
-    {
-        const int iconSize = 32;
-        const int iconGap = 8;
-
-        Panel row = new() { BackColor = Color.Transparent };
-        row.SetBounds(20, top, 390, iconSize + 4);
+        int textWidth = TextRenderer.MeasureText(text, Font).Width;
+        int iconSize = LogicalToDeviceUnits(20);
+        Panel row = new() { BackColor = Color.Transparent, Size = LogicalToDeviceUnits(new Size(265, 24)), Anchor = AnchorStyles.Left };
 
         void OpenLink() => Process.Start(new ProcessStartInfo
         {
@@ -534,7 +501,7 @@ public sealed class SettingsForm : Form
                 Cursor = Cursors.Hand,
                 TabStop = false
             };
-            icon.SetBounds(0, 2, iconSize, iconSize);
+            icon.SetBounds(textWidth + LogicalToDeviceUnits(5), (row.Height - iconSize) / 2, iconSize, iconSize);
             icon.Click += (_, _) => OpenLink();
             row.Controls.Add(icon);
         }
@@ -549,8 +516,7 @@ public sealed class SettingsForm : Form
             ActiveLinkColor = _darkMode ? Color.FromArgb(120, 190, 255) : _text,
             VisitedLinkColor = _link
         };
-        int textLeft = logo is null ? 0 : iconSize + iconGap;
-        link.SetBounds(textLeft, 0, row.Width - textLeft, row.Height);
+        link.SetBounds(0, 0, textWidth, row.Height);
         link.LinkClicked += (_, _) => OpenLink();
         row.Controls.Add(link);
         return row;
@@ -559,12 +525,12 @@ public sealed class SettingsForm : Form
     private void ClearContentPage()
     {
         _seasonOwner?.DetachSeason(_contentPanel);
-        while (_contentPanel.Controls.Count > 0)
+        while (_rows.Controls.Count > 0)
         {
-            Control control = _contentPanel.Controls[0];
-            _contentPanel.Controls.Remove(control);
+            Control control = _rows.Controls[0];
+            _rows.Controls.Remove(control);
             // Reuse the input controls so switching pages keeps the current choices
-            if (!ReferenceEquals(control, _languageComboBox) &&
+            if (!ReferenceEquals(control, _languageComboBox) && !ReferenceEquals(control, _festiveSnow) &&
                 !ReferenceEquals(control, _rememberGameFolder) &&
                 !ReferenceEquals(control, _createBackupCheckBox) && !ReferenceEquals(control, _rememberAccountCheckBox))
             {
@@ -575,11 +541,17 @@ public sealed class SettingsForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _seasonOwner?.DetachSeason(_contentPanel);
+        if (disposing && _seasonOwner != null)
+        {
+            _seasonOwner.SeasonChanged -= UpdateSnowOption;
+            _seasonOwner.DetachSeason(_contentPanel);
+        }
         base.Dispose(disposing);
         if (disposing)
         {
             _languageComboBox.Dispose();
+            _festiveSnow.Dispose();
+            _headingFont.Dispose();
             _rememberGameFolder.Dispose();
             _createBackupCheckBox.Dispose();
             _rememberAccountCheckBox.Dispose();

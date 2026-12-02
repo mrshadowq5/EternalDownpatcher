@@ -436,7 +436,8 @@ internal sealed class DepotDownloaderProgressForm : Form
         status.SetBounds(16, 16, 428, 35);
         ProgressBar bar = new() { Style = ProgressBarStyle.Marquee };
         bar.SetBounds(16, 57, 428, 20);
-        Button cancel = new() { Text = T("SteamGuardCancel"), BackColor = dark ? BackColor : palette.ButtonBack, ForeColor = ForeColor, FlatStyle = FlatStyle.Flat };
+        ActionButton cancel = new() { Text = T("SteamGuardCancel") };
+        cancel.SetTheme(palette);
         cancel.SetBounds(344, 96, 100, 30);
         void Cancel()
         {
@@ -507,17 +508,13 @@ internal sealed class DepotDownloaderUpdateForm : Form
             Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
         link.SetBounds(16, 420, 260, 24);
         link.LinkClicked += (_, _) => Process.Start(new ProcessStartInfo(release.ReleaseUrl) { UseShellExecute = true });
-        Button ok = new() { Text = "OK", DialogResult = DialogResult.OK };
+        ActionButton ok = new() { Text = "OK", DialogResult = DialogResult.OK };
         ok.SetBounds(344, 413, 100, 30);
-        Button ignore = new() { Text = T("DepotUpdateIgnore"), DialogResult = DialogResult.Cancel };
+        ActionButton ignore = new() { Text = T("DepotUpdateIgnore"), DialogResult = DialogResult.Cancel };
         ignore.SetBounds(454, 413, 100, 30);
-        foreach (Button button in new[] { ok, ignore })
-        {
-            button.BackColor = dark ? BackColor : palette.ButtonBack;
-            button.ForeColor = ForeColor;
-            button.FlatStyle = FlatStyle.Flat;
-            button.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-        }
+        ok.SetTheme(palette, ButtonTone.Primary);
+        ignore.SetTheme(palette);
+        ok.Anchor = ignore.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         AcceptButton = ok;
         CancelButton = ignore;
         Controls.AddRange([title, details, notes, action, link, ok, ignore]);
