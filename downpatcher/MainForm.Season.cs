@@ -8,7 +8,7 @@ public sealed partial class MainForm
     private readonly Button _snowButton = new();
     private readonly HolidayTreeButton _tree = new();
     private readonly System.Windows.Forms.Timer _dateTimer = new();
-    private readonly System.Windows.Forms.Timer _animationTimer = new();
+    private readonly System.Windows.Forms.Timer _animationTimer = new() { Interval = 15 };
     private readonly Stopwatch _frameClock = new();
     private enum Season { None, Festive, Spook }
     private Season _season;
@@ -150,7 +150,6 @@ public sealed partial class MainForm
     {
         bool animate = IsFestive && WindowState != FormWindowState.Minimized && (_userSettings.ShowSeasonalSnow || _tree.Moving);
         if (animate && !_animationTimer.Enabled) _frameClock.Restart();
-        _animationTimer.Interval = _tree.Moving ? 16 : 32;
         _animationTimer.Enabled = animate;
     }
 

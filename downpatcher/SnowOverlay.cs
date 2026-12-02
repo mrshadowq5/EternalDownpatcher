@@ -1,23 +1,22 @@
 using System.Drawing.Drawing2D;
-using System.Runtime.InteropServices;
+using System.Drawing.Imaging;
 
 namespace EternalDownpatcher.WinForms;
 
 internal sealed class SnowOverlay : Control
 {
     private const int Layered = 0x80000, MouseTransparent = 0x20, NoActivate = 0x08000000;
-    private const uint ColorKey = 1, Alpha = 2;
-    private static readonly Color ClearColor = Color.Magenta;
-    private readonly record struct Flake(double X, double Y, double Phase, double Speed, int Sprite);
+    private readonly record struct Flake(double X, double Y, float Speed, float Diameter, int Layer);
     private Flake[]? _flakes;
     private Bitmap[]? _sprites;
+    private bool _lightBackground;
+    private LayeredSnowSurface? _surface;
     private double _time;
 
     internal SnowOverlay()
     {
         SetStyle(ControlStyles.Selectable, false);
-        SetStyle(ControlStyles.Opaque | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                 ControlStyles.OptimizedDoubleBuffer, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
         TabStop = false;
         Visible = false;
         AccessibleRole = AccessibleRole.None;
@@ -33,18 +32,6 @@ internal sealed class SnowOverlay : Control
         }
     }
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetLayeredWindowAttributes(IntPtr window, uint key, byte opacity, uint flags);
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        uint key = (uint)ColorTranslator.ToWin32(ClearColor);
-        // If the host cannot composite this layer, keep the controls underneath visible
-        Region = SetLayeredWindowAttributes(Handle, key, 200, ColorKey | Alpha) ? null : new Region(Rectangle.Empty);
-    }
-
     internal void AttachTo(Form window)
     {
         Bounds = window.ClientRectangle;
@@ -57,74 +44,116 @@ internal sealed class SnowOverlay : Control
     {
         if (!Visible) return;
         _time += seconds;
-        Invalidate();
+        RenderFrame();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics;
-        g.Clear(ClearColor);
-        _sprites ??= [
-            DrawSprite(["hi", " s"]),
-            DrawSprite([" h ", "hwi", " is"]),
-            DrawSprite(["  hh ", " hwwi", "hwwwi", " iwh ", "  s  "]),
-            DrawSprite(["    h    ", "   hwh   ", " h  w  h ", "  whwhw  ", "   www   ",
-                        "  iwiwi  ", " i  w  i ", "   iwi   ", "    i    "])
-        ];
-        _flakes ??= Enumerable.Range(0, 140).Select(_ =>
-        {
-            var random = Random.Shared;
-            int roll = random.Next(100);
-            int sprite = roll < 35 ? 0 : roll < 66 ? 1 : roll < 88 ? 2 : 3;
-            return new Flake(random.NextDouble(), random.NextDouble(), random.NextDouble() * Math.Tau,
-                16 + 7 * sprite + 9 * random.NextDouble(), sprite);
-        }).ToArray();
+        // Windows retains the per-pixel layer between animation frames.
+    }
 
-        float scale = DeviceDpi / 96f;
-        float width = ClientSize.Width / scale, height = ClientSize.Height / scale;
-        if (width <= 0 || height <= 0) return;
-        int count = Math.Clamp((int)(width * height / 4500), 1, _flakes.Length);
-        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible) RenderFrame();
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (Visible) RenderFrame();
+    }
+
+    private void RenderFrame()
+    {
+        if (!IsHandleCreated || !Visible || Disposing || IsDisposed || Parent is null || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+        if (_surface?.Size != ClientSize)
+        {
+            _surface?.Dispose();
+            _surface = LayeredSnowSurface.TryCreate(ClientSize);
+        }
+        if (_surface is null) return;
+
+        var g = _surface.Graphics;
+        g.Clear(Color.Transparent);
+        DrawSnow(g, ClientSize, DeviceDpi / 96f, Parent.BackColor.GetBrightness() >= .5f);
+        _surface.Present(Handle);
+    }
+
+    private void DrawSnow(Graphics g, Size size, float scale, bool lightBackground)
+    {
+        if (_sprites is null || _lightBackground != lightBackground)
+        {
+            DisposeSprites();
+            _lightBackground = lightBackground;
+            _sprites = [DrawSprite(0, lightBackground), DrawSprite(1, lightBackground), DrawSprite(2, lightBackground)];
+        }
+        _flakes ??= Enumerable.Range(0, 240).Select(_ => CreateFlake(Random.Shared)).ToArray();
+        float width = size.Width / scale, height = size.Height / scale;
+        int count = Math.Clamp((int)(width * height / 2625), 1, _flakes.Length);
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
         g.PixelOffsetMode = PixelOffsetMode.Half;
         for (int i = 0; i < count; i++)
         {
             var flake = _flakes[i];
-            var sprite = _sprites[flake.Sprite];
-            double sway = Math.Sin(_time * 0.75 + flake.Phase) * (4 + flake.Sprite * 2);
-            double span = width + sprite.Width;
-            double x = (flake.X * span + _time * (4 + flake.Sprite) + sway + span) % span - sprite.Width;
-            double y = (flake.Y * (height + sprite.Height) + _time * flake.Speed) % (height + sprite.Height) - sprite.Height;
-            var bounds = new Rectangle((int)Math.Round(x * scale), (int)Math.Round(y * scale),
-                (int)Math.Round(sprite.Width * scale), (int)Math.Round(sprite.Height * scale));
-            g.DrawImage(sprite, bounds, 0, 0, sprite.Width, sprite.Height, GraphicsUnit.Pixel);
+            float diameter = flake.Diameter;
+            double x = flake.X * width - diameter / 2;
+            double y = Wrap(flake.Y * (height + diameter) + _time * flake.Speed, height + diameter) - diameter;
+            g.DrawImage(_sprites[flake.Layer], new RectangleF((float)x * scale, (float)y * scale, diameter * scale, diameter * scale));
         }
     }
 
-    private static Bitmap DrawSprite(string[] rows)
+    private static double Wrap(double position, double span) => position - Math.Floor(position / span) * span;
+
+    private static Flake CreateFlake(Random random)
     {
-        var sprite = new Bitmap(rows[0].Length, rows.Length);
-        for (int y = 0; y < rows.Length; y++)
+        int roll = random.Next(100);
+        int layer = roll < 52 ? 0 : roll < 87 ? 1 : 2;
+        float diameter = (layer switch { 0 => 3.8f, 1 => 6.4f, _ => 14f }) * (.8f + .45f * random.NextSingle());
+        float speed = (4.5f + 2.75f * layer + 2f * random.NextSingle()) * 1.1f;
+        return new(random.NextDouble(), random.NextDouble(), speed, diameter, layer);
+    }
+
+    private static Bitmap DrawSprite(int layer, bool light)
+    {
+        const int size = 32;
+        var sprite = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+        Color tint = light ? Color.FromArgb(102, 139, 173) : layer == 0 ? Color.FromArgb(179, 205, 231) : Color.FromArgb(231, 240, 249);
+        int opacity = layer switch { 0 => 115, 1 => 157, _ => 119 };
+        for (int y = 0; y < size; y++)
         {
-            for (int x = 0; x < rows[y].Length; x++)
-                sprite.SetPixel(x, y, rows[y][x] switch
-                {
-                    'w' => Color.White,
-                    'h' => Color.FromArgb(231, 243, 250),
-                    'i' => Color.FromArgb(187, 212, 230),
-                    's' => Color.FromArgb(150, 182, 207),
-                    _ => Color.Transparent
-                });
+            double v = (y + .5) * 2 / size - 1;
+            for (int x = 0; x < size; x++)
+            {
+                double u = (x + .5) * 2 / size - 1;
+                double radius = u * u * 1.3 + v * v;
+                double falloff = Math.Max(0, 1 - radius);
+                // A faint outer edge and a denser centre stay soft over both text and empty space.
+                int alpha = (int)Math.Round(opacity * falloff * falloff * (.65 + .35 * falloff));
+                sprite.SetPixel(x, y, Color.FromArgb(alpha, tint));
+            }
         }
         return sprite;
     }
 
+    private void DisposeSprites()
+    {
+        if (_sprites is null) return;
+        foreach (var sprite in _sprites) sprite.Dispose();
+        _sprites = null;
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        _surface?.Dispose();
+        _surface = null;
+        base.OnHandleDestroyed(e);
+    }
+
     protected override void Dispose(bool disposing)
     {
-        if (disposing && _sprites != null)
-        {
-            foreach (var sprite in _sprites) sprite.Dispose();
-            _sprites = null;
-        }
+        if (disposing) DisposeSprites();
         base.Dispose(disposing);
     }
 }
+
