@@ -19,6 +19,8 @@
   <ItemGroup>
   <InternalsVisibleTo Include="VersionLabels" />
   <EmbeddedResource Include="app.ico" LogicalName="EternalDownpatcher.ico" />
+  <EmbeddedResource Include="assets\holiday-tree.png;assets\github-mark.png;assets\github-mark-white.png;assets\discord-clyde.png"
+                    LogicalName="EternalDownpatcher.assets.%(Filename)%(Extension)" />
   <None Update="LICENSE" CopyToOutputDirectory="PreserveNewest" />
   <Content Include="data\**\*">
     <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
