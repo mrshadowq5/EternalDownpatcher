@@ -30,11 +30,10 @@ public sealed partial class MainForm : Form
         _subtitleLabel.ForeColor = Color.DimGray;
         _subtitleLabel.SetBounds(12, 30, 260, 18);
         _themeToggleButton.SetBounds(626, 10, 34, 28);
-        _themeToggleButton.Font = new Font("Segoe MDL2 Assets", 12F);
         _themeToggleButton.Click += ThemeToggleButton_Click;
         _settingsButton.SetBounds(672, 10, 34, 28);
         _settingsButton.Click += SettingsButton_Click;
-        _settingsButton.Font = _themeToggleButton.Font;
+        _settingsButton.Font = new Font("Segoe MDL2 Assets", 12F);
         _settingsButton.Text = "\uE713";
 
         _gameFolderStatusLabel.SetBounds(12, 55, 455, 22);
@@ -172,7 +171,9 @@ public sealed partial class MainForm : Form
 
         foreach (Control control in Controls)
         {
-            if (control == _validateFilesCheckBox)
+            if (control == _themeToggleButton)
+                control.Paint += PaintThemeToggleIcon;
+            else if (control == _validateFilesCheckBox)
                 control.Paint += PaintModeCheckBox;
             else if (control is Button or CheckBox)
                 control.Paint += PaintDisabledControl;
@@ -310,7 +311,8 @@ public sealed partial class MainForm : Form
         _themeTransitionFrame = 0;
         _themeTransitionFrom = CaptureCurrentThemePalette();
         _themeTransitionTo = GetThemePalette(dark);
-        UpdateThemeToggleIcon(dark);
+        UpdateThemeToggleHint();
+        _themeToggleButton.Invalidate();
         _themeTransitionTimer.Start();
     }
 
@@ -383,9 +385,9 @@ public sealed partial class MainForm : Form
 
     private void ApplyTheme(bool dark)
     {
-        _isDarkTheme = dark;
+        _targetDarkTheme = _isDarkTheme = dark;
         ApplyThemePalette(GetThemePalette(dark), dark);
-        UpdateThemeToggleIcon(dark);
+        UpdateThemeToggleHint();
     }
 
     private void ApplyThemePalette(ThemePalette palette, bool dark)
@@ -520,7 +522,7 @@ public sealed partial class MainForm : Form
 
     private void ThemeToggleButton_Click(object? sender, EventArgs e)
     {
-        bool newDarkMode = !_isDarkTheme;
+        bool newDarkMode = !_targetDarkTheme;
         _userSettings.DarkMode = newDarkMode;
         if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
         StartThemeTransition(newDarkMode);
@@ -530,7 +532,41 @@ public sealed partial class MainForm : Form
 
     #region Icons
 
-    private void UpdateThemeToggleIcon(bool dark) => _themeToggleButton.Text = dark ? "\uE706" : "\uE708";
+    private void PaintThemeToggleIcon(object? sender, PaintEventArgs e)
+    {
+        var button = _themeToggleButton;
+        Color ink = button.Enabled ? button.ForeColor : LerpColor(button.BackColor, button.ForeColor, 0.55);
+        using var brush = new SolidBrush(ink);
+        var g = e.Graphics;
+        var state = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float scale = button.DeviceDpi / 96f;
+        g.TranslateTransform((button.ClientSize.Width - 1) / 2f, (button.ClientSize.Height - 1) / 2f);
+        g.ScaleTransform(scale, scale);
+
+        if (_targetDarkTheme)
+        {
+            g.FillEllipse(brush, -3.8f, -3.8f, 7.6f, 7.6f);
+            using var ray = new Pen(ink, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            for (int i = 0; i < 8; i++)
+            {
+                g.DrawLine(ray, 0, -6.4f, 0, -8.4f);
+                g.RotateTransform(45);
+            }
+        }
+        else
+        {
+            using var crescent = new GraphicsPath();
+            crescent.AddArc(-8, -8, 16, 16, 20, 250);
+            crescent.AddBezier(0f, -8f, -3.6f, -2.3f, 1f, 4.7f, 7.52f, 2.74f);
+            crescent.CloseFigure();
+            g.FillPath(brush, crescent);
+        }
+        g.Restore(state);
+    }
+
+    private void UpdateThemeToggleHint() =>
+        SetButtonHint(_themeToggleButton, L(_targetDarkTheme ? "SwitchToLightTheme" : "SwitchToDarkTheme"));
 
     private void SetButtonHint(Button button, string text)
     {
@@ -607,7 +643,7 @@ public sealed partial class MainForm : Form
         SetButtonHint(_restoreBackupButton, T(language, "RestoreHint"));
         SetButtonHint(_openOutputFolderButton, T(language, "OpenFolder"));
         SetButtonHint(_settingsButton, T(language, "SettingsHint"));
-        SetButtonHint(_themeToggleButton, T(language, "ThemeHint"));
+        UpdateThemeToggleHint();
         UpdateActionButton();
         UpdateSeasonControls();
         ApplyThemeToControl(_selectGameFolderButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
@@ -706,7 +742,8 @@ public sealed partial class MainForm : Form
             ["ChooseFolder"] = "Choose folder",
             ["RestoreHint"] = "Restores the backed-up game files from before the downpatch",
             ["SettingsHint"] = "Settings",
-            ["ThemeHint"] = "Switch theme",
+            ["SwitchToLightTheme"] = "Switch to light theme",
+            ["SwitchToDarkTheme"] = "Switch to dark theme",
             ["SnowOff"] = "Turn snow off",
             ["SnowOn"] = "Turn snow on",
             ["ShakeTree"] = "Shake the tree",
@@ -859,7 +896,8 @@ public sealed partial class MainForm : Form
             ["ChooseFolder"] = "Выбрать папку",
             ["RestoreHint"] = "Восстановить файлы игры из резервной копии, созданной перед даунпатчем",
             ["SettingsHint"] = "Настройки",
-            ["ThemeHint"] = "Сменить тему",
+            ["SwitchToLightTheme"] = "Переключить на светлую тему",
+            ["SwitchToDarkTheme"] = "Переключить на тёмную тему",
             ["SnowOff"] = "Выключить снег",
             ["SnowOn"] = "Включить снег",
             ["ShakeTree"] = "Потрясти ёлочку",
@@ -1012,7 +1050,8 @@ public sealed partial class MainForm : Form
             ["ChooseFolder"] = "Elegir carpeta",
             ["RestoreHint"] = "Restaura los archivos del juego guardados antes de la reversión",
             ["SettingsHint"] = "Ajustes",
-            ["ThemeHint"] = "Cambiar tema",
+            ["SwitchToLightTheme"] = "Cambiar al tema claro",
+            ["SwitchToDarkTheme"] = "Cambiar al tema oscuro",
             ["SnowOff"] = "Desactivar nieve",
             ["SnowOn"] = "Activar nieve",
             ["ShakeTree"] = "Agitar el árbol",
