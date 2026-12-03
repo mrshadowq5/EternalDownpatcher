@@ -8,13 +8,13 @@ Read the full guide: **[English](docs/DOCUMENTATION.md)** · **[Русский](
 
 ---
 
-### Why this project exists?
+### Why does this project exists?
 
 I created EternalDownpatcher as a separate implementation after running into issues using [Xiae's Downpatcher](https://github.com/mcdalcin/DoomEternalDownpatcher).
 
 ---
 
-## _what EternalDownpatcher checks_:
+## _What EternalDownpatcher checks_:
 
 - **Installed version.** Before a downpatch, Downpatcher identifies the installed build and checks that the selected version is older.
 - **Existing files.** It checks the size and SHA-1 hash of files it plans to keep. If a file is missing or its contents differ from the target version, it gets downloaded again.
@@ -29,7 +29,7 @@ I created EternalDownpatcher as a separate implementation after running into iss
 * Windows 10/11
 * [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) for framework-dependent builds. Self-contained builds include the runtime needed by Downpatcher.
 
-## Bulding from source
+## Building from source
 
 To publish a Windows executable:
 
