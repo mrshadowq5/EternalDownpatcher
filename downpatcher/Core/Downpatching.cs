@@ -645,6 +645,8 @@ public sealed partial class MainForm : Form
         }
 
         string[] paths = sources.ToArray();
+        string[] remembered = _userSettings.DriveSearchFolders ?? [];
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         IProgress<string> driveProgress = new Progress<string>(root =>
         {
             if (!active || token.IsCancellationRequested || Disposing || IsDisposed) return;
@@ -654,9 +656,22 @@ public sealed partial class MainForm : Form
         try
         {
             return await Task.Run(() => DownloadedPayload.ReuseFromCopiesAsync(paths, folder, targets, token, Report,
-                reuseDestination, searchDrives ? DownloadedPayload.LocalDriveRoots(_userSettings.ExcludedDrives) : null, driveProgress.Report, inPlace), token);
+                reuseDestination, searchDrives ? DownloadedPayload.LocalDriveRoots(_userSettings.ExcludedDrives) : null, driveProgress.Report, inPlace,
+                remembered, path => found.Add(path)), token);
         }
-        finally { active = false; }
+        finally
+        {
+            active = false;
+            if (found.Count > 0)
+            {
+                var folders = found.Concat(remembered).Distinct(StringComparer.OrdinalIgnoreCase).Take(256).ToArray();
+                if (!folders.SequenceEqual(remembered, StringComparer.OrdinalIgnoreCase))
+                {
+                    _userSettings.DriveSearchFolders = folders;
+                    if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
+                }
+            }
+        }
     }
 
     private Task SelectInstallationAsync(string selectedPath, bool manual) =>

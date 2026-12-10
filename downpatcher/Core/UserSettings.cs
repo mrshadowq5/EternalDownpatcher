@@ -12,6 +12,7 @@ public sealed class UserSettings
     public bool ReuseGameFiles { get; set; } = true;
     public bool SearchAllLocalDrives { get; set; }
     public string[] ExcludedDrives { get; set; } = []; //add an option to exclude useless drives
+    public string[] DriveSearchFolders { get; set; } = [];
     public bool RememberGameFolder { get; set; }
     public string GameFolder { get; set; } = "";
     public string[] KnownGameFolders { get; set; } = [];

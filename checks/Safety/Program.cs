@@ -49,6 +49,7 @@ internal static class Checks
         await CheckStandaloneOutput();
         await CheckReusedFiles();
         await CheckSeveralCopies();
+        await CheckDriveSearchCache();
         await CheckSelectiveUpgrade(true);
         await CheckSelectiveUpgrade(false);
         await CheckLocalFileProgress();
@@ -111,6 +112,35 @@ internal static class Checks
             Assert(Read(game, exe) == "old" && Read(game, "partial") == "wrong" && !File.Exists(Path.Combine(game, "added")),
                 "Restoring the upgrade backup did not recover the original game");
         }
+    }
+
+    private static async Task CheckDriveSearchCache()
+    {
+        string drive = Folder("cache-drive"), old = Path.Combine(drive, "old");
+        Write(old, "one.old", "GOOD");
+        Write(old, "two.old", "DATA");
+        ManifestFile[] targets = [FileEntry("one", "GOOD"), FileEntry("two", "DATA")];
+        var remembered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cold = await DownloadedPayload.ReuseFromCopiesAsync([], Folder("cache-cold"), targets, default,
+            searchRoots: [drive], foundFolder: path => remembered.Add(path));
+        Assert(cold.Paths.Count == 2 && remembered.SetEquals([old]), "Search did not learn the donor directory");
+        var visited = new List<string>();
+        var warm = await DownloadedPayload.ReuseFromCopiesAsync([], Folder("cache-warm"), targets, default,
+            searchRoots: [drive], scanningDrive: visited.Add, rememberedFolders: remembered);
+        Assert(warm.Paths.Count == 2 && visited.SequenceEqual([old]), "A complete cached donor triggered a full scan");
+
+        Write(old, "two.old", "EDIT");
+        Write(Path.Combine(old, "moved"), "renamed", "DATA");
+        visited.Clear();
+        string output = Folder("cache-repair");
+        var repaired = await DownloadedPayload.ReuseFromCopiesAsync([], output, targets, default,
+            searchRoots: [drive], scanningDrive: visited.Add, rememberedFolders: remembered.ToArray(),
+            foundFolder: path => remembered.Add(path));
+        Assert(repaired.Paths.Count == 2 && Read(output, "two") == "DATA" && visited.SequenceEqual([old, drive])
+            && remembered.Contains(Path.Combine(old, "moved")), "Changed donor did not fall back to a newly discovered folder");
+        var excluded = await DownloadedPayload.ReuseFromCopiesAsync([], Folder("cache-excluded"), targets, default,
+            searchRoots: [], rememberedFolders: remembered);
+        Assert(excluded.Paths.Count == 0, "A remembered folder bypassed drive exclusions");
     }
 
     private static async Task CheckLocalFileProgress()

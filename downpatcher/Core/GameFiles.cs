@@ -310,7 +310,7 @@ internal static class DownloadedPayload
 
     internal static async Task<(HashSet<string> Paths, long Bytes)> ReuseFromCopiesAsync(IEnumerable<string> sources,
         string output, ManifestFile[] targets, CancellationToken token, Action<LocalFileProgress>? progress = null, bool reuseDestination = false,
-        IEnumerable<string>? searchRoots = null, Action<string>? scanningDrive = null, bool inPlace = false)
+        IEnumerable<string>? searchRoots = null, Action<string>? scanningDrive = null, bool inPlace = false, IEnumerable<string>? rememberedFolders = null, Action<string>? foundFolder = null)
     {
         var reused = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long bytes = 0;
@@ -338,7 +338,7 @@ internal static class DownloadedPayload
             // In-place patches can read loose files and old backups inside the game directory.
             string excludedFolder = inPlace ? Path.Combine(output, ".DepotDownloader") : output;
             bytes += await SearchDrivesAsync(searchRoots, excludedFolder, output, targets, reused, reuseDestination,
-                progress, scanningDrive, token).ConfigureAwait(false);
+                progress, scanningDrive, token, rememberedFolders, foundFolder).ConfigureAwait(false);
         }
         token.ThrowIfCancellationRequested();
         return (reused, bytes);
@@ -346,7 +346,7 @@ internal static class DownloadedPayload
 
     private static async Task<long> SearchDrivesAsync(IEnumerable<string> roots, string excludedFolder, string output,
         ManifestFile[] targets, HashSet<string> reused, bool reuseDestination, Action<LocalFileProgress>? progress,
-        Action<string>? scanningDrive, CancellationToken token)
+        Action<string>? scanningDrive, CancellationToken token, IEnumerable<string>? rememberedFolders, Action<string>? foundFolder)
     {
         long bytes = 0;
         // Different target paths can have identical content. Hash each candidate only once.
@@ -354,7 +354,24 @@ internal static class DownloadedPayload
             .GroupBy(file => file.Size).ToDictionary(group => group.Key, group => group.GroupBy(file => file.Sha1, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(matches => matches.Key, matches => matches.ToArray(), StringComparer.OrdinalIgnoreCase));
         byte[] buffer = new byte[256 * 1024];
-        foreach (string root in roots)
+        var allowedRoots = roots.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var preferred = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string folder in rememberedFolders ?? [])
+        {
+            token.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder)) continue;
+            try
+            {
+                string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+                if (allowedRoots.Any(root => PathSafety.Contains(root, full)) && !PathSafety.Contains(excludedFolder, full))
+                    preferred.Add(full);
+            }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException) { }
+        }
+        // Only the immediate directory of a successful donor is cached. A fallback still visits its children.
+        var passes = preferred.Select(path => (Root: path, Recursive: false))
+            .Concat(allowedRoots.Select(path => (Root: path, Recursive: true)));
+        foreach (var (root, recursive) in passes)
         {
             token.ThrowIfCancellationRequested();
             if (PathSafety.Contains(excludedFolder, root)) continue;
@@ -362,7 +379,7 @@ internal static class DownloadedPayload
             try
             {
                 PathSafety.RejectLinks(root);
-                candidates = new DriveCandidates(root, excludedFolder, pending.Keys, token);
+                candidates = new DriveCandidates(root, excludedFolder, pending.Keys, token, recursive);
             }
             catch (Exception error) when (IsSourceError(error)) { continue; }
             using (candidates)
@@ -385,6 +402,7 @@ internal static class DownloadedPayload
                         if (!await CopyVerifiedAsync(input, output, file, buffer, token, progress, reuseDestination).ConfigureAwait(false)) continue;
                         reused.Add(file.Path);
                         bytes += file.Size;
+                        foundFolder?.Invoke(Path.GetDirectoryName(path)!);
                     }
                     if (matches.All(file => reused.Contains(file.Path))) bucket.Remove(hash);
                     if (reused.Count == targets.Length) return bytes;
@@ -406,9 +424,9 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
         .Where(root => !excluded.Contains(root));
 }
 
-    private sealed class DriveCandidates(string root, string excludedFolder, ICollection<long> sizes, CancellationToken token)
+    private sealed class DriveCandidates(string root, string excludedFolder, ICollection<long> sizes, CancellationToken token, bool recursive)
         : FileSystemEnumerator<(string Path, long Size)>(root, new EnumerationOptions
-            { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Offline })
+            { RecurseSubdirectories = recursive, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Offline })
     {
         private readonly string _excluded = Path.TrimEndingDirectorySeparator(Path.GetFullPath(excludedFolder));
         protected override bool ShouldRecurseIntoEntry(ref FileSystemEntry entry)
