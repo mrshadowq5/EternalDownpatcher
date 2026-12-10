@@ -190,6 +190,29 @@ public sealed partial class MainForm : Form
         if (!_selectionTask.IsCompleted || IsDisposed || Disposing || _readingFolders || _isRunning) return;
         bool upgrade = _upgradeRadioButton.Checked;
         LocalCopy[] copies = [];
+        if (_userSettings.ReuseGameFiles && GetSelectedVersion() is { } requested &&
+            (_discoveredFolders.Length > 0 || KnownFolders().Length > 0))
+        {
+            _readingFolders = true;
+            Enabled = false;
+            try
+            {
+                copies = await ReadCopiesAsync(requested);
+                if (IsDisposed || Disposing) return;
+                Enabled = true;
+                if (_downloadAllFilesRadioButton.Checked && OfferExistingCopies(copies, requested)) return;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                if (!IsDisposed && !Disposing) ShowError(error.Message);
+                return;
+            }
+            finally
+            {
+                _readingFolders = false;
+                if (!IsDisposed && !Disposing) Enabled = true;
+            }
+        }
         SaveAccountName();
         if (!UpdateRequiredFieldsStatus(logMissingFields: true))
         {
@@ -449,6 +472,24 @@ public sealed partial class MainForm : Form
 
             async Task FetchFilesAsync(string folder, string[]? remaining, bool verifyExisting, CancellationToken token)
             {
+                if (_userSettings.ReuseGameFiles && selection is not null)
+                {
+                    var ordered = copies.OrderByDescending(c => c.Version?.ManifestIds.SequenceEqual(selectedVersion.ManifestIds) == true)
+                        .ThenByDescending(c => string.Equals(c.Folder, _doomRootFolder, StringComparison.OrdinalIgnoreCase));
+                    var sources = ordered.Select(c => c.Folder).Where(path => !PathSafety.Contains(folder, path) && !PathSafety.Contains(path, folder));
+                    var targets = selection.TargetFiles;
+                    if (remaining is not null)
+                    {
+                        var needed = remaining.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        targets = targets.Where(file => needed.Contains(file.Path)).ToArray();
+                    }
+                    var reused = await ReuseLocalFilesAsync(sources, folder, targets, token,
+                        reuseDestination: directUpdate || upgrade || reuseExistingOutput);
+                    WriteLog(LF("ReusedCount", reused.Paths.Count, reused.Bytes / 1_000_000_000d));
+                    var missing = targets.Where(file => !reused.Paths.Contains(file.Path)).ToArray();
+                    WriteLog(LF("RemainingAfterReuse", missing.Length, missing.Sum(file => file.Size) / 1_000_000_000d));
+                    if (upgrade || reused.Paths.Count != 0) remaining = missing.Select(file => file.Path).ToArray();
+                }
                 if (remaining is { Length: 0 }) return;
                 if (remaining is not null)
                 {
@@ -574,6 +615,44 @@ public sealed partial class MainForm : Form
         }
     }
 
+    private async Task<(HashSet<string> Paths, long Bytes)> ReuseLocalFilesAsync(IEnumerable<string> sources, string folder,
+        ManifestFile[] targets, CancellationToken token, bool reuseDestination)
+    {
+        _gameFolderStatusLabel.Text = L("CheckingLocalFiles");
+        WriteLog(_gameFolderStatusLabel.Text);
+        var clock = Stopwatch.StartNew();
+        long nextUiUpdate = 0, nextLog = 0;
+        bool active = true;
+        IProgress<LocalFileProgress> ui = new Progress<LocalFileProgress>(file =>
+        {
+            if (!active || token.IsCancellationRequested || Disposing || IsDisposed) return;
+            double fraction = file.Size == 0 ? 1 : (double)file.Bytes / file.Size;
+            string message = LF(file.Copying ? "CopyingLocalFile" : "CheckingLocalFile", fraction, file.Path);
+            _gameFolderStatusLabel.Text = message;
+            if (clock.ElapsedMilliseconds >= nextLog)
+            {
+                WriteLog(message);
+                nextLog = clock.ElapsedMilliseconds + 5000;
+            }
+        });
+
+        void Report(LocalFileProgress file)
+        {
+            long now = clock.ElapsedMilliseconds;
+            if (now < nextUiUpdate) return;
+            nextUiUpdate = now + 400;
+            ui.Report(file);
+        }
+
+        string[] paths = sources.ToArray();
+        try
+        {
+            return await Task.Run(() => DownloadedPayload.ReuseFromCopiesAsync(paths, folder, targets, token, Report,
+                reuseDestination), token);
+        }
+        finally { active = false; }
+    }
+
     private Task SelectInstallationAsync(string selectedPath, bool manual) =>
         _selectionTask = InspectSelectionAsync(selectedPath, manual, ++_selectionRequest);
 
@@ -649,7 +728,7 @@ public sealed partial class MainForm : Form
     private void UpdateBackupMode()
     {
         bool direct = IsDirectUpdate;
-        _selectGameFolderButton.Enabled = !_isRunning && (!_downloadAllFilesRadioButton.Checked);
+        _selectGameFolderButton.Enabled = !_isRunning && (!_downloadAllFilesRadioButton.Checked || _userSettings.ReuseGameFiles);
         if (direct)
         {
             if (_savedOutputFolder is null)

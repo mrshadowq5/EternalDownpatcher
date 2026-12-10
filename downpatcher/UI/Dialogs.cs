@@ -264,9 +264,11 @@ public sealed class SettingsForm : Form
     private readonly ActionButton _infoTabButton = new();
     private readonly ComboBox _languageComboBox = new();
     private readonly CheckBox _createBackupCheckBox = new();
+    private readonly CheckBox _reuseGameFiles = new();
     private readonly CheckBox _rememberGameFolder = new();
     private readonly CheckBox _festiveSnow = new() { Name = "festiveSnow" };
     internal bool ShowSeasonalSnow => _festiveSnow.Checked;
+    public bool ReuseGameFiles => _reuseGameFiles.Checked;
     public bool RememberGameFolder => _rememberGameFolder.Checked;
     private readonly ActionButton _okButton = new();
     private readonly ActionButton _cancelButton = new();
@@ -290,7 +292,7 @@ public sealed class SettingsForm : Form
 
     internal SettingsForm(UserSettings settings, MainForm? seasonOwner)
     {
-        _pageInputs = [_languageComboBox, _createBackupCheckBox,
+        _pageInputs = [_languageComboBox, _createBackupCheckBox, _reuseGameFiles,
     _rememberGameFolder, _rememberAccountCheckBox, _festiveSnow];
         _seasonOwner = seasonOwner;
         _darkMode = settings.DarkMode;
@@ -306,6 +308,7 @@ public sealed class SettingsForm : Form
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK;
         };
         CreateBackup = settings.CreateBackup;
+        _reuseGameFiles.Checked = settings.ReuseGameFiles;
         _rememberGameFolder.Checked = settings.RememberGameFolder;
         SelectedLanguage = string.IsNullOrWhiteSpace(settings.Language)
             ? "en"
@@ -527,6 +530,9 @@ public sealed class SettingsForm : Form
         AddRow(PageLabel(T("GameFiles"), heading: true), gap: 3);
         AddRow(_createBackupCheckBox);
         AddOptionNote(_createBackupCheckBox, T("BackupSettingsNote"));
+        _reuseGameFiles.Text = T("ReuseGameFiles");
+        AddRow(_reuseGameFiles);
+        AddOptionNote(_reuseGameFiles, T("ReuseNote"));
 
         _rememberGameFolder.Text = T("RememberGameFolder");
         AddRow(_rememberGameFolder);

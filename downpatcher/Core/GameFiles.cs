@@ -207,6 +207,135 @@ internal readonly record struct LocalFileProgress(string Path, bool Copying, lon
 
 internal static class DownloadedPayload
 {
+    internal static async Task<(HashSet<string> Paths, long Bytes)> ReuseFromInstallationAsync(string source, string output,
+        IEnumerable<ManifestFile> targetFiles, CancellationToken token, Action<LocalFileProgress>? progress = null, bool replaceMismatches = false)
+    {
+        PathSafety.RequireSeparate(source, output);
+        var reused = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long bytes = 0;
+        byte[] buffer = new byte[256 * 1024];
+        foreach (ManifestFile file in targetFiles)
+        {
+            token.ThrowIfCancellationRequested();
+            string destination = PathSafety.Resolve(output, file.Path);
+            if (!replaceMismatches && File.Exists(destination)) continue;
+            string original;
+            try { original = PathSafety.Resolve(source, file.Path); }
+            catch (Exception error) when (IsSourceError(error)) { continue; }
+            using var input = OpenCandidate(original, file.Size, buffer.Length);
+            if (input is null) continue;
+            string? hash = await HashCandidateAsync(input, buffer, token, progress, file.Path).ConfigureAwait(false);
+            if (!string.Equals(file.Sha1, hash, StringComparison.OrdinalIgnoreCase)) continue;
+            if (await CopyVerifiedAsync(input, output, file, buffer, token, progress, replaceMismatches).ConfigureAwait(false))
+            {
+                reused.Add(file.Path);
+                bytes += file.Size;
+            }
+        }
+        return (reused, bytes);
+    }
+
+    private static bool IsSourceError(Exception error) => error is IOException or UnauthorizedAccessException or InvalidOperationException;
+
+    private static FileStream? OpenCandidate(string path, long size, int bufferSize)
+    {
+        FileStream? stream = null;
+        try
+        {
+            if (!File.Exists(path) || (File.GetAttributes(path) & (FileAttributes.Offline | FileAttributes.ReparsePoint)) != 0) return null;
+            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            if (stream.Length == size) return stream;
+        }
+        catch (Exception error) when (IsSourceError(error)) { }
+        stream?.Dispose();
+        return null;
+    }
+
+    private static async Task<string?> HashCandidateAsync(FileStream input, byte[] buffer, CancellationToken token,
+        Action<LocalFileProgress>? progress, string path)
+    {
+        try
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+            long size = input.Length;
+            progress?.Invoke(new(path, false, 0, size));
+            int count;
+            while ((count = await input.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
+            {
+                hash.AppendData(buffer, 0, count);
+                progress?.Invoke(new(path, false, input.Position, size));
+            }
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        catch (Exception error) when (IsSourceError(error)) { return null; }
+    }
+
+    private static async Task<bool> CopyVerifiedAsync(FileStream input, string output, ManifestFile file, byte[] buffer,
+        CancellationToken token, Action<LocalFileProgress>? progress, bool overwrite)
+    {
+        token.ThrowIfCancellationRequested();
+        string destination = PathSafety.Resolve(output, file.Path);
+        if (!overwrite && File.Exists(destination)) return false;
+        string temporary = PathSafety.Resolve(output, ".DepotDownloader/reuse.tmp");
+        Directory.CreateDirectory(Path.GetDirectoryName(temporary)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        try
+        {
+            try { input.Position = 0; }
+            catch (Exception error) when (IsSourceError(error)) { return false; }
+            // The operation holds the output lock. A retry may replace an interrupted temporary copy.
+            if (File.Exists(temporary)) File.Delete(temporary);
+            using (var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                buffer.Length, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                progress?.Invoke(new(file.Path, true, 0, file.Size));
+                long written = 0;
+                while (written < file.Size)
+                {
+                    int count;
+                    try { count = await input.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false); }
+                    catch (Exception error) when (IsSourceError(error)) { return false; }
+                    if (count == 0) return false;
+                    await copy.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+                    written += count;
+                    progress?.Invoke(new(file.Path, true, written, file.Size));
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            File.Move(temporary, destination, overwrite);
+            return true;
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
+    internal static async Task<(HashSet<string> Paths, long Bytes)> ReuseFromCopiesAsync(IEnumerable<string> sources,
+        string output, ManifestFile[] targets, CancellationToken token, Action<LocalFileProgress>? progress = null, bool reuseDestination = false)
+    {
+        var reused = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long bytes = 0;
+        if (reuseDestination)
+        {
+            foreach (var file in targets)
+            {
+                if (!Matches(PathSafety.Resolve(output, file.Path), file, token, progress)) continue;
+                reused.Add(file.Path);
+                bytes += file.Size;
+            }
+        }
+        foreach (var source in sources.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            token.ThrowIfCancellationRequested();
+            if (reused.Count == targets.Length) break;
+            if (!Directory.Exists(source)) continue;
+            var result = await ReuseFromInstallationAsync(source, output, targets.Where(file => !reused.Contains(file.Path)), token, progress, replaceMismatches: reuseDestination)
+                .ConfigureAwait(false);
+            reused.UnionWith(result.Paths);
+            bytes += result.Bytes;
+        }
+        token.ThrowIfCancellationRequested();
+        return (reused, bytes);
+    }
+
     internal static bool Matches(string path, ManifestFile expected, CancellationToken token, Action<LocalFileProgress>? progress = null)
     {
         token.ThrowIfCancellationRequested();

@@ -1,0 +1,6 @@
+Download all files "Reuse installed game files" option ON and OFF comprasion
+
+1.1:	 20 min 13s
+2.0:	 14 min 56s
+2.1:	 13 min 36s
+3.0:     15 min 21s

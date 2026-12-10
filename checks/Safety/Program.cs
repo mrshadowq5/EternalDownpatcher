@@ -47,6 +47,11 @@ internal static class Checks
         await CheckDownloadModes();
         await CheckEarlyDirectFailure();
         await CheckStandaloneOutput();
+        await CheckReusedFiles();
+        await CheckSeveralCopies();
+        await CheckSelectiveUpgrade(true);
+        await CheckSelectiveUpgrade(false);
+        await CheckLocalFileProgress();
         await CheckOverlappingDownloads();
         await CheckIncompleteDownload();
         Console.WriteLine($"PASS: {_assertions} file and backup checks passed");
@@ -59,6 +64,107 @@ internal static class Checks
         return path;
     }
 
+    private static async Task CheckSeveralCopies()
+    {
+        string main = Folder("steam-install"), old = Folder("copy-1.1"), output = Folder("standalone-1.1");
+        Write(old, "maps/a", "old map");
+        Write(old, "sound/b", "wrong");
+        Write(main, "sound/b", "right");
+        Write(main, "maps/a", "new map");
+        ManifestFile[] targets = [FileEntry("maps/a", "old map"), FileEntry("sound/b", "right"), FileEntry("absent", "net")];
+        var reused = await DownloadedPayload.ReuseFromCopiesAsync([old, main, old], output, targets, default);
+        Assert(reused.Paths.SetEquals(["maps/a", "sound/b"]) && reused.Bytes == 12, "Did not combine validated files from both versions");
+        Assert(Read(output, "maps/a") == "old map" && Read(output, "sound/b") == "right", "Incorrect file from another version");
+        Assert(Read(old, "sound/b") == "wrong" && Read(main, "maps/a") == "new map", "Source install was modified");
+        Assert(!File.Exists(Path.Combine(output, "absent")), "Missing Steam file unexpectedly present");
+    }
+
+    private static async Task CheckSelectiveUpgrade(bool backup)
+    {
+        string game = Folder($"upgrade-game-{backup}"), staging = Folder($"upgrade-staging-{backup}");
+        string donor = Folder($"upgrade-source-{backup}");
+        const string exe = "DOOMEternalx64vk.exe";
+        Write(game, exe, "old"); Write(game, "keep", "same"); Write(game, "partial", "wrong");
+        Write(game, "mod", "custom"); Write(donor, exe, "new"); Write(donor, "partial", "right");
+        var old = Snapshot(FileEntry(exe, "old"), FileEntry("keep", "same"), FileEntry("partial", "wrong"));
+        var newer = Snapshot(FileEntry(exe, "new"), FileEntry("keep", "same"), FileEntry("partial", "right"), FileEntry("added", "Steam"));
+        var selection = ManifestRollbackPlanner.Compare(old, newer, game, [exe]);
+        Assert(selection.Files.ToHashSet().SetEquals([exe, "partial", "added"]), "Upgrade selected an unchanged file");
+        var plan = new GameDownloadPlan(false, backup, true, staging, game, Ids, selection.Files);
+        var result = await GameDownloadOperation.ExecuteAsync(plan, async (folder, verify, token) =>
+        {
+            var targets = selection.TargetFiles.Where(f => selection.Files.Contains(f.Path)).ToArray();
+            var reused = await DownloadedPayload.ReuseFromCopiesAsync([donor], folder, targets, token, reuseDestination: true);
+            Assert(reused.Paths.SetEquals([exe, "partial"]), "Upgrade failed to reuse both changed files");
+            var left = targets.Where(f => !reused.Paths.Contains(f.Path)).Select(f => f.Path).ToArray();
+            Assert(left.SequenceEqual(["added"]), "Upgrade requested the wrong files from Steam");
+            Write(folder, "added", "Steam");
+            var resumed = await DownloadedPayload.ReuseFromCopiesAsync([], folder, targets, token, reuseDestination: true);
+            Assert(resumed.Paths.Count == targets.Length, "A complete upgrade still needed a download on resume");
+        }, (folder, token) => backup ? DownloadedPayload.VerifyAsync(folder, selection, token) :
+            DownloadedPayload.VerifyInstallationAsync(folder, selection, token), () => { }, _ => { }, _ => { }, default);
+        await DownloadedPayload.VerifyInstallationAsync(game, selection, default);
+        Assert(Read(game, "mod") == "custom" && Read(donor, exe) == "new", "Upgrade changed unrelated files or a donor installation");
+        if (backup)
+        {
+            PatchBackup.Restore(result.BackupFolder!, game);
+            Assert(Read(game, exe) == "old" && Read(game, "partial") == "wrong" && !File.Exists(Path.Combine(game, "added")),
+                "Restoring the upgrade backup did not recover the original game");
+        }
+    }
+
+    private static async Task CheckLocalFileProgress()
+    {
+        string source = Folder("reuse-progress-source"), output = Folder("reuse-progress-output");
+        const string relative = "large.bin";
+        var data = new byte[2 * 1024 * 1024 + 19];
+        new Random(11).NextBytes(data);
+        File.WriteAllBytes(Path.Combine(source, relative), data);
+        ManifestFile target = new(relative, data.Length, Convert.ToHexString(SHA1.HashData(data)));
+        var events = new List<LocalFileProgress>();
+        var copied = await DownloadedPayload.ReuseFromCopiesAsync([source], output, [target], default, events.Add);
+        Assert(copied.Bytes == data.Length && File.ReadAllBytes(Path.Combine(output, relative)).SequenceEqual(data),
+            "Progress reporting changed the reused payload");
+        Assert(events.All(e => e.Path == relative && e.Size == data.Length) &&
+            events.TakeWhile(e => !e.Copying).Count() == events.Count(e => !e.Copying),
+            "Wrong path, size or phase order for local progress");
+        foreach (bool copying in new[] { false, true })
+        {
+            long[] bytes = events.Where(e => e.Copying == copying).Select(e => e.Bytes).ToArray();
+            Assert(bytes.Length > 2 && bytes.First() == 0 && bytes.Last() == data.Length &&
+                bytes.SequenceEqual(bytes.Order()) && bytes.Any(n => n > 0 && n < data.Length),
+                "A large file did not produce incremental progress");
+            string cancelled = Folder("reuse-cancel-" + copying);
+            using var stop = new CancellationTokenSource();
+            await RejectAsync<OperationCanceledException>(() => DownloadedPayload.ReuseFromCopiesAsync([source], cancelled,
+                [target], stop.Token, e => { if (e.Copying == copying && e.Bytes > 0) stop.Cancel(); }),
+                "Cancellation during local I/O was ignored");
+            Assert(!File.Exists(Path.Combine(cancelled, relative)) && !File.Exists(Path.Combine(cancelled, ".DepotDownloader", "reuse.tmp")),
+                "Cancelled work left a partial file");
+            var resumed = await DownloadedPayload.ReuseFromCopiesAsync([source], cancelled, [target], default);
+            Assert(resumed.Bytes == data.Length, "Could not resume a cancelled local copy");
+        }
+    }
+
+    private static async Task CheckReusedFiles()
+    {
+        string source = Folder("reuse-source"), output = Folder("reuse-output");
+        Write(source, "data/good", "match");
+        Write(source, "wrong", "0123");
+        Write(source, "resume", "done");
+        Write(output, "resume", "keep");
+        ManifestFile[] files = [FileEntry("data/good", "match"), FileEntry("wrong", "1234"),
+            FileEntry("missing", "absent"), FileEntry("resume", "done")];
+        var result = await DownloadedPayload.ReuseFromInstallationAsync(source, output, files, default);
+        Assert(result.Bytes == 5 && result.Paths.SetEquals(["data/good"]), "Wrong list of files excluded from Steam");
+        Assert(Read(output, "data/good") == "match" && Read(output, "resume") == "keep", "Incorrect local copy or resume");
+        Assert(!File.Exists(Path.Combine(output, "wrong")) && !File.Exists(Path.Combine(output, "missing")),
+            "A missing file or equal-length hash mismatch was accepted");
+        await RejectAsync<InvalidOperationException>(() => DownloadedPayload.ReuseFromInstallationAsync(source, source, files, default),
+            "Reused files into the source installation");
+        await RejectAsync<OperationCanceledException>(() => DownloadedPayload.ReuseFromInstallationAsync(source, output, files, new(true)),
+            "Ignored cancellation when reusing installed files");
+    }
     private static void Write(string folder, string path, string value)
     {
         string full = Path.Combine(folder, path);

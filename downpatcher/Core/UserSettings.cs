@@ -9,6 +9,7 @@ namespace EternalDownpatcher.WinForms;
 public sealed class UserSettings
 {
     public bool CreateBackup { get; set; } = true;
+    public bool ReuseGameFiles { get; set; } = true;
     public bool RememberGameFolder { get; set; }
     public string GameFolder { get; set; } = "";
     public string[] KnownGameFolders { get; set; } = [];

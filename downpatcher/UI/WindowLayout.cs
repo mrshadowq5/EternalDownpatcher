@@ -190,6 +190,7 @@ public sealed partial class MainForm : Form
         _userSettings.Language = settingsForm.SelectedLanguage;
         _userSettings.CreateBackup = settingsForm.CreateBackup;
         _userSettings.ShowSeasonalSnow = settingsForm.ShowSeasonalSnow;
+        _userSettings.ReuseGameFiles = settingsForm.ReuseGameFiles;
         _userSettings.RememberGameFolder = settingsForm.RememberGameFolder;
         _userSettings.GameFolder = settingsForm.RememberGameFolder ? _doomRootFolder ?? _userSettings.GameFolder : "";
         _userSettings.KnownGameFolders = settingsForm.RememberGameFolder ? KnownFolders() : [];
@@ -229,6 +230,14 @@ public sealed partial class MainForm : Form
         if (_downloadAllFilesRadioButton.Checked)
         {
             _gameFolderStatusLabel.Text = T(language, "DownloadAllFilesStatus");
+            if (_userSettings.ReuseGameFiles)
+            {
+                if (_discoveredFolders.Length > 1)
+                    _gameFolderStatusLabel.Text += "  ·  " + LF("AvailableSources", _discoveredFolders.Length);
+                else if (_doomRootFolder is not null)
+                    _gameFolderStatusLabel.Text += "  ·  " + LF("ReuseFrom", ShortSourcePath(_doomRootFolder));
+            }
+            _versionToolTip.SetToolTip(_gameFolderStatusLabel, _userSettings.ReuseGameFiles ? string.Join(Environment.NewLine, _discoveredFolders.Append(_doomRootFolder ?? "").Where(p => p.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)) : null);
         }
         else if (_doomRootFolder is not null && FindPendingVersion(_doomRootFolder) is DownpatchVersion pendingVersion)
         {
