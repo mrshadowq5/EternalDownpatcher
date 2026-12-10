@@ -37,7 +37,7 @@ jobs:
         run: |
           $project = [xml](Get-Content DEDownpatcher.WinForms.csproj -Raw)
           $version = [string]$project.Project.PropertyGroup.Version
-          if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw "Invalid release version: $version" }
+          if ($version -notmatch '^\d+\.\d+(\.\d+){0,2}$') { throw "Invalid release version: $version" }
           $notes = Get-Content -LiteralPath ".github/release-notes/$version.md" -Raw -ErrorAction Stop
           if ([string]::IsNullOrWhiteSpace($notes)) { throw "No release notes for $version" }
           "number=$version" >> $env:GITHUB_OUTPUT
