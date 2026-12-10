@@ -485,6 +485,8 @@ public sealed partial class MainForm
     {
         bool newDarkMode = !_targetDarkTheme;
         _userSettings.DarkMode = newDarkMode;
+        DiscardPreparedSettings();
+        QueueSettingsPreparation();
         if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
         StartThemeTransition(newDarkMode);
     }

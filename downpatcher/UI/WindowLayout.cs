@@ -19,6 +19,8 @@ public sealed partial class MainForm : Form
         _themeToggleButton.Click += ThemeToggleButton_Click;
         _settingsButton.SetBounds(672, 10, 34, 28);
         _settingsButton.Click += SettingsButton_Click;
+        Shown += (_, _) => QueueSettingsPreparation();
+        Disposed += (_, _) => DiscardPreparedSettings();
         _settingsButton.Font = new Font("Segoe MDL2 Assets", 12F);
         _appUpdateButton.Name = "appUpdate";
         _appUpdateButton.SetBounds(580, 10, 34, 28);

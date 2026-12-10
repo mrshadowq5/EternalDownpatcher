@@ -51,15 +51,42 @@ internal static class Dialogs
 
 public sealed partial class MainForm
 {
+    private SettingsForm? _preparedSettings;
+
+    private void QueueSettingsPreparation()
+    {
+        Application.Idle -= PrepareSettingsOnIdle;
+        if (Visible && Enabled && !Disposing && !IsDisposed)
+            Application.Idle += PrepareSettingsOnIdle;
+    }
+
+    private void PrepareSettingsOnIdle(object? sender, EventArgs e)
+    {
+        Application.Idle -= PrepareSettingsOnIdle;
+        if (!Visible || Disposing || IsDisposed || _preparedSettings != null) return;
+        _preparedSettings = new SettingsForm(_userSettings, this);
+        _ = _preparedSettings.Handle;
+    }
+
+    private void DiscardPreparedSettings()
+    {
+        Application.Idle -= PrepareSettingsOnIdle;
+        _preparedSettings?.Dispose();
+        _preparedSettings = null;
+    }
+
     private void SettingsButton_Click(object? sender, EventArgs e)
     {
-        using SettingsForm settingsForm = new(_userSettings, this);
-        if (settingsForm.ShowDialog(this) != DialogResult.OK)
-        {
-            return;
-        }
+        Application.Idle -= PrepareSettingsOnIdle;
+        if (_preparedSettings != null &&
+            (_preparedSettings.FormBorderStyle == FormBorderStyle.FixedDialog) != SystemInformation.HighContrast)
+            DiscardPreparedSettings();
 
-        ApplySettings(settingsForm);
+        using SettingsForm settingsForm = _preparedSettings ?? new SettingsForm(_userSettings, this);
+        _preparedSettings = null;
+        if (settingsForm.ShowDialog(this) == DialogResult.OK)
+            ApplySettings(settingsForm);
+        QueueSettingsPreparation();
     }
 
     private string? SelectFolder(string description, string? initialDirectory = null)
@@ -264,6 +291,156 @@ public sealed class SettingsForm : Form
     public string[] ExcludedDrives =>
         _excludedDrivesList.CheckedItems.Cast<string>().ToArray();
 
+    private static bool AnimateSettings => SystemInformation.IsMenuAnimationEnabled && !SystemInformation.HighContrast;
+    private readonly System.Windows.Forms.Timer _motionTimer = new() { Interval = 15 };
+    private readonly PageBlend _pageBlend = new();
+    private long _windowMotionStarted, _pageStarted;
+    private double _fadeFrom;
+    private int _motionOffset, _offsetFrom, _travel;
+    private DialogResult _pendingResult;
+    private bool _finishClose;
+
+    private sealed class PageBlend : Control
+    {
+        internal Bitmap? Previous, Current;
+        internal float Progress;
+
+        internal PageBlend()
+        {
+            DoubleBuffered = true;
+            TabStop = false;
+            Visible = false;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x84) { m.Result = -1; return; } // Pass mouse hits through to the page.
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Previous == null || Current == null) return;
+            e.Graphics.DrawImageUnscaled(Previous, Point.Empty);
+            using var attributes = new ImageAttributes();
+            attributes.SetColorMatrix(new ColorMatrix { Matrix33 = Progress });
+            e.Graphics.DrawImage(Current, ClientRectangle, 0, 0, Current.Width, Current.Height, GraphicsUnit.Pixel, attributes);
+        }
+
+        internal void Clear()
+        {
+            Visible = false;
+            Previous?.Dispose();
+            Current?.Dispose();
+            Previous = Current = null;
+        }
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    private static extern bool ReadSystemParameter(uint action, uint parameter, out int value, uint flags);
+
+    private bool _animateOpening;
+
+    protected override void OnLoad(EventArgs e)
+    {
+        const uint getClientAreaAnimation = 0x1042;
+        _animateOpening = Opacity == 1 && !SystemInformation.HighContrast &&
+            ReadSystemParameter(getClientAreaAnimation, 0, out int enabled, 0) && enabled != 0;
+        if (_animateOpening) Opacity = 0;
+        base.OnLoad(e);
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (!_animateOpening || IsDisposed || !Visible || _pendingResult != DialogResult.None) return;
+        _windowMotionStarted = Stopwatch.GetTimestamp();
+        _travel = Math.Clamp(Screen.FromControl(this).WorkingArea.Bottom - Bottom, 0, LogicalToDeviceUnits(8));
+        _offsetFrom = _travel;
+        SetMotionOffset(_offsetFrom);
+        Opacity = _fadeFrom = 0.08;
+        _motionTimer.Start();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (_animateOpening && !_finishClose && Visible &&
+            e.CloseReason is CloseReason.UserClosing or CloseReason.None)
+        {
+            if (_pendingResult == DialogResult.None)
+            {
+                _pendingResult = DialogResult == DialogResult.None ? DialogResult.Cancel : DialogResult;
+                _fadeFrom = Opacity;
+                _offsetFrom = _motionOffset;
+                _windowMotionStarted = Stopwatch.GetTimestamp();
+                _motionTimer.Start();
+            }
+            DialogResult = DialogResult.None;
+            e.Cancel = true;
+            return;
+        }
+        base.OnFormClosing(e);
+        if (e.Cancel && _finishClose)
+        {
+            _finishClose = false;
+            SetMotionOffset(0);
+            Opacity = 1;
+        }
+    }
+
+    private void SetMotionOffset(int offset)
+    {
+        if (offset == _motionOffset) return;
+        Top += offset - _motionOffset;
+        _motionOffset = offset;
+    }
+
+    private static float MotionProgress(long start)
+    {
+        double t = Math.Min(1, Stopwatch.GetElapsedTime(start).TotalMilliseconds / 145);
+        return (float)(1 - Math.Pow(1 - t, 3));
+    }
+
+    private void AdvanceMotion(object? sender, EventArgs e)
+    {
+        if (_windowMotionStarted != 0)
+        {
+            bool closing = _pendingResult != DialogResult.None;
+            double t = Math.Min(1, Stopwatch.GetElapsedTime(_windowMotionStarted).TotalMilliseconds / (closing ? 120 : 190));
+            double progress = closing ? t * t : 1 - Math.Pow(1 - t, 3);
+            int targetOffset = closing ? _travel / 2 : 0;
+            SetMotionOffset(_offsetFrom + (int)Math.Round((targetOffset - _offsetFrom) * progress));
+            Opacity = _fadeFrom + ((closing ? 0 : 1) - _fadeFrom) * progress;
+            if (t >= 1)
+            {
+                _windowMotionStarted = 0;
+                if (_pendingResult != DialogResult.None)
+                {
+                    _motionTimer.Stop();
+                    _finishClose = true;
+                    DialogResult = _pendingResult;
+                    _pendingResult = DialogResult.None;
+                    Close();
+                    return;
+                }
+            }
+        }
+        if (_pageBlend.Visible)
+        {
+            _pageBlend.Progress = MotionProgress(_pageStarted);
+            if (_pageBlend.Progress >= 1) _pageBlend.Clear();
+            else _pageBlend.Invalidate();
+        }
+        if (_windowMotionStarted == 0 && !_pageBlend.Visible) _motionTimer.Stop();
+    }
+
+    private Bitmap CapturePage()
+    {
+        var frame = new Bitmap(_contentPanel.Width, _contentPanel.Height);
+        _contentPanel.DrawToBitmap(frame, new Rectangle(Point.Empty, frame.Size));
+        return frame;
+    }
+
     private readonly Panel _contentPanel = new ContentPanel();
     private sealed class SettingsPage : TableLayoutPanel
     {
@@ -367,7 +544,6 @@ public sealed class SettingsForm : Form
         _headingFont = new Font(Font, FontStyle.Bold);
 
         SetColors();
-        InitializeSocialIcons();
         BuildInterface();
         if (captionHeight > 0)
         {
@@ -379,9 +555,10 @@ public sealed class SettingsForm : Form
             StyleButton(_captionClose, false);
             Controls.Add(_captionClose);
         }
+        Controls.Add(_pageBlend);
+        _motionTimer.Tick += AdvanceMotion;
         BuildGamePage();
         BuildAppearancePage();
-        BuildInfoPage();
         ApplyLanguage();
         ShowDownpatchPage();
 
@@ -534,6 +711,9 @@ public sealed class SettingsForm : Form
     private void SelectPage(string name, SettingsPage page)
     {
         if (_currentPage == name) return;
+        bool animate = Visible && IsHandleCreated && AnimateSettings && _contentPanel.Width > 0 && _contentPanel.Height > 0;
+        Bitmap? previous = animate ? CapturePage() : null;
+        _pageBlend.Clear();
         _contentPanel.SuspendLayout();
         try
         {
@@ -549,11 +729,30 @@ public sealed class SettingsForm : Form
         }
         finally { _contentPanel.ResumeLayout(true); }
         if (page == _infoPage) _seasonOwner?.AttachSeason(_contentPanel, _versionLabel, SelectedLanguage);
+        if (previous != null)
+        {
+            _pageBlend.Previous = previous;
+            _pageBlend.Current = CapturePage();
+            _pageBlend.Bounds = _contentPanel.Bounds;
+            _pageBlend.Progress = 0;
+            _pageBlend.BringToFront();
+            _pageBlend.Visible = true;
+            _pageStarted = Stopwatch.GetTimestamp();
+            _motionTimer.Start();
+        }
     }
 
     private void ShowDownpatchPage() => SelectPage("downpatch", _gamePage);
     private void ShowLanguagePage() => SelectPage("language", _appearancePage);
-    private void ShowInfoPage() => SelectPage("info", _infoPage);
+    private void ShowInfoPage()
+    {
+        if (_infoPage.Controls.Count == 0)
+        {
+            InitializeSocialIcons();
+            BuildInfoPage();
+        }
+        SelectPage("info", _infoPage);
+    }
 
     private void BuildAppearancePage()
     {
@@ -801,6 +1000,11 @@ public sealed class SettingsForm : Form
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing)
+        {
+            _motionTimer.Dispose();
+            _pageBlend.Clear();
+        }
         if (disposing && _seasonOwner != null)
         {
             _seasonOwner.SeasonChanged -= UpdateSnowOption;
