@@ -470,6 +470,11 @@ public sealed partial class MainForm : Form
             var plan = new GameDownloadPlan(downloadAllFiles, createBackup, validateFiles, outputFolder, doomRootFolder,
                 selectedVersion.ManifestIds, filesToApply);
 
+            var verifiedStamps = createBackup && !downloadAllFiles
+                ? new Dictionary<string, PatchBackup.FileStamp>(StringComparer.OrdinalIgnoreCase) : null;
+            var matchingSources = copies.Where(copy => copy.Version?.ManifestIds.SequenceEqual(selectedVersion.ManifestIds) == true)
+                .Select(copy => copy.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
             async Task FetchFilesAsync(string folder, string[]? remaining, bool verifyExisting, CancellationToken token)
             {
                 if (_userSettings.ReuseGameFiles && selection is not null)
@@ -483,7 +488,7 @@ public sealed partial class MainForm : Form
                         var needed = remaining.ToHashSet(StringComparer.OrdinalIgnoreCase);
                         targets = targets.Where(file => needed.Contains(file.Path)).ToArray();
                     }
-                    var reused = await ReuseLocalFilesAsync(sources, folder, targets, token,
+                    var reused = await ReuseLocalFilesAsync(sources, folder, targets, token, matchingSources,
                         reuseDestination: directUpdate || upgrade || reuseExistingOutput, searchDrives: _userSettings.SearchAllLocalDrives && !upgrade, inPlace: directUpdate);
                     WriteLog(LF("ReusedCount", reused.Paths.Count, reused.Bytes / 1_000_000_000d));
                     var missing = targets.Where(file => !reused.Paths.Contains(file.Path)).ToArray();
@@ -533,14 +538,14 @@ public sealed partial class MainForm : Form
                                 await FetchFilesAsync(folder, paths, true, token);
                                 _gameFolderStatusLabel.Text = L("VerifyingDownload");
                                 WriteLog(_gameFolderStatusLabel.Text);
-                            }, token, verificationProgress);
+                            }, token, verificationProgress, verifiedStamps, WriteLogThreadSafe);
                         filesToApply!.AddRange(repairs);
                     }
                     else
                     {
                         await Task.Run(() => directUpdate || downloadAllFiles
-                            ? DownloadedPayload.VerifyInstallationAsync(folder, selection, token, verificationProgress)
-                            : DownloadedPayload.VerifyAsync(folder, selection, token, verificationProgress), token);
+                            ? DownloadedPayload.VerifyInstallationAsync(folder, selection, token, verificationProgress, WriteLogThreadSafe)
+                            : DownloadedPayload.VerifyAsync(folder, selection, token, verificationProgress, verifiedStamps, WriteLogThreadSafe), token);
                         if (downloadAllFiles)
                             await Task.Run(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection, VersionReceiptName, token), token);
                         else if (!directUpdate)
@@ -562,7 +567,7 @@ public sealed partial class MainForm : Form
                 }, WriteLogThreadSafe, count =>
                 {
                     if (count % 100 == 0) WriteLogThreadSafe($"Copied files: {count}");
-                }, _operationCancellation.Token);
+                }, _operationCancellation.Token, verifiedStamps);
             WriteLog("Download completed.");
             if (downloadAllFiles)
             {
@@ -616,7 +621,7 @@ public sealed partial class MainForm : Form
     }
 
     private async Task<(HashSet<string> Paths, long Bytes)> ReuseLocalFilesAsync(IEnumerable<string> sources, string folder,
-        ManifestFile[] targets, CancellationToken token, bool reuseDestination, bool searchDrives, bool inPlace)
+        ManifestFile[] targets, CancellationToken token, IReadOnlySet<string> matchingSources, bool reuseDestination, bool searchDrives, bool inPlace)
     {
         _gameFolderStatusLabel.Text = L("CheckingLocalFiles");
         WriteLog(_gameFolderStatusLabel.Text);
@@ -657,7 +662,7 @@ public sealed partial class MainForm : Form
         {
             return await Task.Run(() => DownloadedPayload.ReuseFromCopiesAsync(paths, folder, targets, token, Report,
                 reuseDestination, searchDrives ? DownloadedPayload.LocalDriveRoots(_userSettings.ExcludedDrives) : null, driveProgress.Report, inPlace,
-                remembered, path => found.Add(path)), token);
+                matchingSources, remembered, path => found.Add(path)), token);
         }
         finally
         {

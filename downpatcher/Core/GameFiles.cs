@@ -44,7 +44,8 @@ internal static class GameDownloadOperation
     internal static async Task<GameDownloadResult> ExecuteAsync(GameDownloadPlan plan,
         Func<string, bool, CancellationToken, Task> download,
         Func<string, CancellationToken, Task> verifyDownloaded,
-        Action verifySource, Action<string> log, Action<int> progress, CancellationToken cancellationToken)
+        Action verifySource, Action<string> log, Action<int> progress, CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, PatchBackup.FileStamp>? verifiedStamps = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (plan.ManifestIds.Length != 8 || plan.ManifestIds.Any(id => !ulong.TryParse(id, out ulong number) || number == 0))
@@ -107,7 +108,7 @@ internal static class GameDownloadOperation
         string backup = Path.Combine(game, "EternalDownpatcher_Backup_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N")[..8]);
         log($"Backup folder: {backup}");
         log("Applying patch files...");
-        int count = await Task.Run(() => PatchBackup.Apply(folder, game, backup, cancellationToken, progress, plan.FilesToApply), cancellationToken);
+        int count = await Task.Run(() => PatchBackup.Apply(folder, game, backup, cancellationToken, progress, plan.FilesToApply, verifiedStamps, log), cancellationToken);
         return new(backup, count);
     }
 
@@ -208,7 +209,8 @@ internal readonly record struct LocalFileProgress(string Path, bool Copying, lon
 internal static class DownloadedPayload
 {
     internal static async Task<(HashSet<string> Paths, long Bytes)> ReuseFromInstallationAsync(string source, string output,
-        IEnumerable<ManifestFile> targetFiles, CancellationToken token, Action<LocalFileProgress>? progress = null, bool replaceMismatches = false)
+        IEnumerable<ManifestFile> targetFiles, CancellationToken token, Action<LocalFileProgress>? progress = null, bool replaceMismatches = false,
+        bool matchingVersion = false)
     {
         PathSafety.RequireSeparate(source, output);
         var reused = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -224,9 +226,12 @@ internal static class DownloadedPayload
             catch (Exception error) when (IsSourceError(error)) { continue; }
             using var input = OpenCandidate(original, file.Size, buffer.Length);
             if (input is null) continue;
-            string? hash = await HashCandidateAsync(input, buffer, token, progress, file.Path).ConfigureAwait(false);
-            if (!string.Equals(file.Sha1, hash, StringComparison.OrdinalIgnoreCase)) continue;
-            if (await CopyVerifiedAsync(input, output, file, buffer, token, progress, replaceMismatches).ConfigureAwait(false))
+            if (!matchingVersion)
+            {
+                string? hash = await HashCandidateAsync(input, buffer, token, progress, file.Path).ConfigureAwait(false);
+                if (!string.Equals(file.Sha1, hash, StringComparison.OrdinalIgnoreCase)) continue;
+            }
+            if (await CopyVerifiedAsync(input, output, file, buffer, token, progress, replaceMismatches, matchingVersion).ConfigureAwait(false))
             {
                 reused.Add(file.Path);
                 bytes += file.Size;
@@ -271,7 +276,7 @@ internal static class DownloadedPayload
     }
 
     private static async Task<bool> CopyVerifiedAsync(FileStream input, string output, ManifestFile file, byte[] buffer,
-        CancellationToken token, Action<LocalFileProgress>? progress, bool overwrite)
+        CancellationToken token, Action<LocalFileProgress>? progress, bool overwrite, bool hashDuringCopy = false)
     {
         token.ThrowIfCancellationRequested();
         string destination = PathSafety.Resolve(output, file.Path);
@@ -285,6 +290,7 @@ internal static class DownloadedPayload
             catch (Exception error) when (IsSourceError(error)) { return false; }
             // The operation holds the output lock. A retry may replace an interrupted temporary copy.
             if (File.Exists(temporary)) File.Delete(temporary);
+            using var hash = hashDuringCopy ? IncrementalHash.CreateHash(HashAlgorithmName.SHA1) : null;
             using (var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 buffer.Length, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
@@ -297,11 +303,13 @@ internal static class DownloadedPayload
                     catch (Exception error) when (IsSourceError(error)) { return false; }
                     if (count == 0) return false;
                     await copy.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+                    hash?.AppendData(buffer, 0, count);
                     written += count;
                     progress?.Invoke(new(file.Path, true, written, file.Size));
                 }
             }
             token.ThrowIfCancellationRequested();
+            if (hash is not null && !Convert.ToHexString(hash.GetHashAndReset()).Equals(file.Sha1, StringComparison.OrdinalIgnoreCase)) return false;
             File.Move(temporary, destination, overwrite);
             return true;
         }
@@ -310,7 +318,9 @@ internal static class DownloadedPayload
 
     internal static async Task<(HashSet<string> Paths, long Bytes)> ReuseFromCopiesAsync(IEnumerable<string> sources,
         string output, ManifestFile[] targets, CancellationToken token, Action<LocalFileProgress>? progress = null, bool reuseDestination = false,
-        IEnumerable<string>? searchRoots = null, Action<string>? scanningDrive = null, bool inPlace = false, IEnumerable<string>? rememberedFolders = null, Action<string>? foundFolder = null)
+        IEnumerable<string>? searchRoots = null, Action<string>? scanningDrive = null, bool inPlace = false,
+        IReadOnlySet<string>? matchingSources = null, IEnumerable<string>? rememberedFolders = null,
+        Action<string>? foundFolder = null)
     {
         var reused = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long bytes = 0;
@@ -328,7 +338,8 @@ internal static class DownloadedPayload
             token.ThrowIfCancellationRequested();
             if (reused.Count == targets.Length) break;
             if (!Directory.Exists(source)) continue;
-            var result = await ReuseFromInstallationAsync(source, output, targets.Where(file => !reused.Contains(file.Path)), token, progress, replaceMismatches: reuseDestination)
+            var result = await ReuseFromInstallationAsync(source, output, targets.Where(file => !reused.Contains(file.Path)), token, progress, replaceMismatches: reuseDestination,
+                matchingVersion: matchingSources?.Contains(source) == true)
                 .ConfigureAwait(false);
             reused.UnionWith(result.Paths);
             bytes += result.Bytes;
@@ -466,7 +477,7 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
     }
 
     internal static Task VerifyInstallationAsync(string folder, ManifestSelection selection, CancellationToken token,
-        Action<int, int, string>? progress = null) => VerifyFilesAsync(folder, selection.TargetFiles, token, progress);
+        Action<int, int, string>? progress = null, Action<string>? log = null) => VerifyFilesAsync(folder, selection.TargetFiles, token, progress, log: log);
 
     internal static Task VerifyRetainedAsync(string folder, ManifestSelection selection, CancellationToken token)
     {
@@ -475,9 +486,10 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
     }
 
     internal static async Task<string[]> VerifyStagedRollbackAsync(string game, string folder, ManifestSelection selection,
-        Func<string[], Task> fetchRepairs, CancellationToken token, Action<int, int, string>? progress = null)
+        Func<string[], Task> fetchRepairs, CancellationToken token, Action<int, int, string>? progress = null,
+        Dictionary<string, PatchBackup.FileStamp>? stamps = null, Action<string>? log = null)
     {
-        await Task.Run(() => VerifyAsync(folder, selection, token, progress), token);
+        await Task.Run(() => VerifyAsync(folder, selection, token, progress, stamps, log), token);
         var repairs = await Task.Run(() =>
         {
             var staged = selection.Files.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -497,14 +509,14 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
         // A repair download opens another window for game or staged files to change.
         await Task.Run(async () =>
         {
-            await VerifyAsync(folder, repaired, token, progress);
+            await VerifyAsync(folder, repaired, token, progress, stamps, log);
             await VerifyRetainedAsync(game, repaired, token);
         }, token);
         return paths;
     }
 
     internal static async Task VerifyAsync(string folder, ManifestSelection selection, CancellationToken token,
-        Action<int, int, string>? progress = null)
+        Action<int, int, string>? progress = null, Dictionary<string, PatchBackup.FileStamp>? stamps = null, Action<string>? log = null)
     {
         token.ThrowIfCancellationRequested();
         if (selection.Files.Length == 0) throw new InvalidDataException("No target files were selected for verification.");
@@ -516,13 +528,14 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
                 throw new InvalidDataException($"Selected file missing from target manifests: {relative}");
             return file;
         }).ToArray();
-        await VerifyFilesAsync(folder, files, token, progress).ConfigureAwait(false);
+        await VerifyFilesAsync(folder, files, token, progress, stamps, log).ConfigureAwait(false);
     }
 
     private static async Task VerifyFilesAsync(string folder, ManifestFile[] expectedFiles, CancellationToken token,
-        Action<int, int, string>? progress)
+        Action<int, int, string>? progress, Dictionary<string, PatchBackup.FileStamp>? stamps = null, Action<string>? log = null)
     {
         token.ThrowIfCancellationRequested();
+        byte[] buffer = stamps is null ? [] : new byte[256 * 1024];
         var files = expectedFiles.Select(file => (File: file, FullPath: PathSafety.Resolve(folder, file.Path))).ToArray();
         for (int index = 0; index < files.Length; index++)
         {
@@ -534,9 +547,24 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
                 bufferSize: 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
             if (input.Length != file.Size)
                 throw new InvalidDataException($"Downloaded file size does not match the target manifest: {file.Path}");
-            string sha1 = Convert.ToHexString(await SHA1.HashDataAsync(input, token).ConfigureAwait(false));
+            string sha1;
+            using var backupHash = stamps is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            if (backupHash is null)
+                sha1 = Convert.ToHexString(await SHA1.HashDataAsync(input, token).ConfigureAwait(false));
+            else
+            {
+                using var manifestHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+                int read;
+                while ((read = await input.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
+                {
+                    manifestHash.AppendData(buffer, 0, read);
+                    backupHash?.AppendData(buffer, 0, read);
+                }
+                sha1 = Convert.ToHexString(manifestHash.GetHashAndReset());
+            }
             if (!sha1.Equals(file.Sha1, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Downloaded file hash does not match the target manifest: {file.Path}");
+            if (backupHash is not null) stamps![path] = new(file.Size, Convert.ToHexString(backupHash.GetHashAndReset()));
         }
         token.ThrowIfCancellationRequested();
     }
@@ -563,7 +591,8 @@ internal static class PatchBackup
         string? BeforeDirectUpdate = null);
 
     public static int Apply(string source, string target, string backup, CancellationToken cancellationToken,
-        Action<int>? progress = null, IReadOnlyCollection<string>? includedFiles = null)
+        Action<int>? progress = null, IReadOnlyCollection<string>? includedFiles = null,
+        IReadOnlyDictionary<string, FileStamp>? verifiedStamps = null, Action<string>? log = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         PathSafety.RequireSeparate(source, target);
@@ -595,7 +624,10 @@ internal static class PatchBackup
             if (PathSafety.Contains(backup, destination) || PathSafety.Contains(destination, backup))
                 throw new IOException("A patch file overlaps the backup folder.");
             if (Directory.Exists(destination)) throw new IOException($"A folder blocks the destination file: {destination}");
-            return new Entry(path, File.Exists(destination), Patched: Stamp(PathSafety.Resolve(source, path), cancellationToken));
+            string staged = PathSafety.Resolve(source, path);
+            var expected = verifiedStamps is not null && verifiedStamps.TryGetValue(staged, out var stamp)
+                ? stamp : Stamp(staged, cancellationToken);
+            return new Entry(path, File.Exists(destination), Patched: expected);
         }).ToArray();
         if (files.Length == 0) throw new InvalidOperationException("No game files were downloaded. The installation was not changed.");
         HashSet<string> newDirectories = new(StringComparer.OrdinalIgnoreCase);

@@ -158,6 +158,22 @@ internal static class Checks
         Assert(events.All(e => e.Path == relative && e.Size == data.Length) &&
             events.TakeWhile(e => !e.Copying).Count() == events.Count(e => !e.Copying),
             "Wrong path, size or phase order for local progress");
+        var matching = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { source };
+        string singlePass = Folder("reuse-single-pass");
+        events.Clear();
+        var result = await DownloadedPayload.ReuseFromCopiesAsync([source], singlePass, [target], default, events.Add,
+            matchingSources: matching);
+        Assert(result.Bytes == data.Length && events.Count > 0 && events.All(e => e.Copying)
+            && File.ReadAllBytes(Path.Combine(singlePass, relative)).SequenceEqual(data), "Matching donor required two passes or copied incorrect bytes");
+        string mismatch = Folder("reuse-single-pass-invalid");
+        File.WriteAllText(Path.Combine(mismatch, relative), "keep");
+        var wrongHash = target with { Sha1 = new string('0', 40) };
+        result = await DownloadedPayload.ReuseFromCopiesAsync([source], mismatch, [wrongHash], default,
+            reuseDestination: true, matchingSources: matching);
+        Assert(result.Paths.Count == 0 && File.ReadAllText(Path.Combine(mismatch, relative)) == "keep"
+            && !File.Exists(Path.Combine(mismatch, ".DepotDownloader", "reuse.tmp")), "Invalid donor overwrote destination");
+        events.Clear();
+        await DownloadedPayload.ReuseFromCopiesAsync([source], Folder("reuse-two-pass"), [target], default, events.Add);
         foreach (bool copying in new[] { false, true })
         {
             long[] bytes = events.Where(e => e.Copying == copying).Select(e => e.Bytes).ToArray();
@@ -315,6 +331,7 @@ internal static class Checks
             FileEntry("damaged", "GOOD"), FileEntry("removed", "KEEP"), FileEntry("missing", "DATA"));
         var selection = ManifestRollbackPlanner.Compare(target, target, game, ["game.exe"], deferRetainedHashes: true);
         Assert(selection.Files.SequenceEqual(new[] { "game.exe", "missing" }), "The initial rollback plan read same-size files or skipped a missing file");
+        var stamps = new Dictionary<string, PatchBackup.FileStamp>(StringComparer.OrdinalIgnoreCase);
         var applied = selection.Files.ToList();
         var plan = new GameDownloadPlan(false, true, false, output, game, Ids, applied);
         var result = await GameDownloadOperation.ExecuteAsync(plan, (folder, _, _) =>
@@ -331,9 +348,10 @@ internal static class Checks
                 Write(folder, "damaged", "GOOD");
                 Write(folder, "removed", "KEEP");
                 return Task.CompletedTask;
-            }, token);
+            }, token, stamps: stamps);
             applied.AddRange(repairs);
-        }, () => { }, _ => { }, _ => { }, default);
+        }, () => { }, _ => { }, _ => { }, default, stamps);
+        Assert(applied.All(path => stamps.ContainsKey(PathSafety.Resolve(output, path))), "Missing verified stamp after repair");
         Assert(result.AppliedFiles == 4 && Read(game, "damaged") == "GOOD" && Read(game, "removed") == "KEEP",
             "Late repairs did not reach the installation");
         var none = await DownloadedPayload.VerifyStagedRollbackAsync(game, output, selection,
