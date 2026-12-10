@@ -1214,6 +1214,7 @@ public sealed partial class MainForm : Form
                 WriteLog($"Available target versions: {_versionComboBox.Items.Count}");
             }
         }
+        PrepareVersionList();
         UpdateVersionPicker();
     }
 

@@ -158,33 +158,6 @@ public sealed partial class MainForm
     protected override void OnPaintBackground(PaintEventArgs e) =>
         WindowGradient.Paint(e.Graphics, this, BackColor);
 
-    private void PaintVersionItem(object? sender, DrawItemEventArgs e)
-    {
-        bool closedField = (e.State & DrawItemState.ComboBoxEdit) != 0;
-        bool selected = (e.State & DrawItemState.Selected) != 0;
-        Color background = !closedField && selected ? SystemColors.Highlight : _versionComboBox.BackColor;
-        Color foreground = _versionComboBox.Enabled && !closedField && selected ? SystemColors.HighlightText : _versionComboBox.ForeColor;
-        using var fill = new SolidBrush(background);
-        e.Graphics.FillRectangle(fill, e.Bounds);
-
-        if (e.Index >= 0 && e.Index < _versionComboBox.Items.Count)
-        {
-            string text = _versionComboBox.GetItemText(_versionComboBox.Items[e.Index]) ?? string.Empty;
-            TextRenderer.DrawText(e.Graphics, text, _versionComboBox.Font, e.Bounds, foreground,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
-                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        }
-
-        if (closedField && _versionComboBox.Focused && ShowFocusCues)
-        {
-            using var focus = new Pen(foreground);
-            e.Graphics.DrawLine(focus, e.Bounds.Left + 2, e.Bounds.Bottom - 1,
-                e.Bounds.Right - 3, e.Bounds.Bottom - 1);
-        }
-        else if (!closedField)
-            e.DrawFocusRectangle();
-    }
-
     private static void PaintModeCheckBox(object? sender, PaintEventArgs e)
     {
         if (sender is CheckBox checkBox)
@@ -1386,9 +1359,20 @@ internal sealed class VersionComboBox : ComboBox
         base.OnHandleDestroyed(e);
     }
 
-    protected override void OnDropDown(EventArgs e)
+    protected override void OnHandleCreated(EventArgs e)
     {
-        base.OnDropDown(e);
+        base.OnHandleCreated(e);
+        ApplyPopupTheme();
+    }
+
+    protected override void OnBackColorChanged(EventArgs e)
+    {
+        base.OnBackColorChanged(e);
+        if (IsHandleCreated) ApplyPopupTheme();
+    }
+
+    private void ApplyPopupTheme()
+    {
         // The popup owns its scrollbar and has a separate HWND from the closed field.
         var info = new ComboBoxInfo { Size = Marshal.SizeOf<ComboBoxInfo>() };
         if (GetComboBoxInfo(Handle, ref info) && info.List != 0)
@@ -1401,6 +1385,122 @@ internal sealed class VersionComboBox : ComboBox
                 _popupTheme = theme;
             }
         }
+    }
+
+    private sealed class VersionList : ListBox
+    {
+        protected override bool IsInputKey(Keys keyData) =>
+            (keyData & Keys.KeyCode) is Keys.Enter or Keys.Escape or Keys.F4 or Keys.Tab || base.IsInputKey(keyData);
+    }
+
+    private ToolStripDropDown? _versionPopup;
+    private ListBox? _choices;
+    private bool _dismissedByField;
+
+    // The full version list should open immediately, even when Windows animates native combo popups.
+    internal bool UseQuickList;
+    protected override void WndProc(ref Message m)
+    {
+        if (UseQuickList)
+        {
+            switch (m.Msg)
+            {
+                case 0x0201: // WM_LBUTTONDOWN
+                case 0x0203: // WM_LBUTTONDBLCLK
+                    Focus();
+                    if (!_dismissedByField) ShowVersions(_versionPopup?.Visible != true);
+                    _dismissedByField = false;
+                    return;
+                case 0x014F: // CB_SHOWDROPDOWN (also used by accessibility clients)
+                    ShowVersions(m.WParam != 0);
+                    m.Result = 1;
+                    return;
+                case 0x0157: // CB_GETDROPPEDSTATE
+                    m.Result = _versionPopup?.Visible == true ? 1 : 0;
+                    return;
+            }
+        }
+        base.WndProc(ref m);
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (UseQuickList && keyData is Keys.F4 or (Keys.Alt | Keys.Down))
+        {
+            ShowVersions(_versionPopup?.Visible != true);
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private void ShowVersions(bool show)
+    {
+        if (!show || !Enabled || Items.Count == 0)
+        {
+            _versionPopup?.Close();
+            return;
+        }
+        if (_versionPopup?.Visible == true) return;
+        if (_choices == null)
+        {
+            _choices = new VersionList { BorderStyle = BorderStyle.None, IntegralHeight = false, Margin = Padding.Empty };
+            _choices.MouseUp += (_, e) =>
+            {
+                if (e.Button == MouseButtons.Left && _choices.IndexFromPoint(e.Location) >= 0)
+                    CommitVersion();
+            };
+            _choices.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode is not (Keys.Enter or Keys.Escape or Keys.F4 or Keys.Tab) &&
+                    !(e.Alt && e.KeyCode == Keys.Up)) return;
+                e.SuppressKeyPress = true;
+                if (e.KeyCode != Keys.Escape) CommitVersion();
+                else _versionPopup!.Close();
+                if (e.KeyCode == Keys.Tab)
+                    Parent?.SelectNextControl(this, !e.Shift, true, true, true);
+            };
+            var host = new ToolStripControlHost(_choices) { AutoSize = false, Padding = Padding.Empty, Margin = Padding.Empty };
+            _versionPopup = new ToolStripDropDown { AutoSize = false, Padding = new Padding(1), DropShadowEnabled = false };
+            _versionPopup.Items.Add(host);
+            _versionPopup.Closing += (_, e) =>
+                _dismissedByField = e.CloseReason == ToolStripDropDownCloseReason.AppClicked &&
+                    ClientRectangle.Contains(PointToClient(Cursor.Position));
+            _versionPopup.Closed += (_, _) => OnDropDownClosed(EventArgs.Empty);
+        }
+        OnDropDown(EventArgs.Empty);
+        _choices.BeginUpdate();
+        try
+        {
+            _choices.Font = Font;
+            _choices.BackColor = BackColor;
+            _choices.ForeColor = ForeColor;
+            _choices.AccessibleName = AccessibleName ?? "Game Version";
+            _choices.Items.Clear();
+            _choices.Items.AddRange(Items.Cast<object>().ToArray());
+            _choices.SelectedIndex = SelectedIndex;
+            _choices.TopIndex = Math.Max(0, SelectedIndex - 3);
+        }
+        finally { _choices.EndUpdate(); }
+        _versionPopup!.BackColor = EdgeColor;
+        _versionPopup.Size = new Size(DropDownWidth, Math.Min(7, Items.Count) * _choices.ItemHeight + 2);
+        _versionPopup.Items[0].Size = new Size(_versionPopup.Width - 2, _versionPopup.Height - 2);
+        _versionPopup.Show(this, new Point(0, Height));
+        SetWindowTheme(_choices.Handle, SystemInformation.HighContrast ? null :
+            BackColor.GetBrightness() < 0.5f ? "DarkMode_Explorer" : "Explorer", null);
+        _choices.Focus();
+    }
+
+    private void CommitVersion()
+    {
+        SelectedIndex = _choices!.SelectedIndex;
+        OnSelectionChangeCommitted(EventArgs.Empty);
+        _versionPopup!.Close();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _versionPopup?.Dispose();
+        base.Dispose(disposing);
     }
 
     protected override void OnSelectedIndexChanged(EventArgs e)

@@ -38,18 +38,10 @@ public sealed partial class MainForm : Form
         SetFieldLabel(_passwordLabel, "Steam Password *", 330, 160);
         _versionComboBox.SetBounds(12, 114, 140, 25);
         _versionComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        _versionComboBox.DrawMode = DrawMode.OwnerDrawFixed;
-        _versionComboBox.DrawItem += PaintVersionItem;
         _versionComboBox.IntegralHeight = false;
-        _versionComboBox.DropDown += (_, _) =>
-        {
-            int longest = _versionComboBox.Items.Cast<DownpatchVersion>()
-                .Select(item => TextRenderer.MeasureText(item.DisplayName, _versionComboBox.Font).Width)
-                .DefaultIfEmpty(0).Max();
-            _versionComboBox.DropDownWidth = Math.Max(_versionComboBox.Width,
-                longest + SystemInformation.VerticalScrollBarWidth + LogicalToDeviceUnits(6));
-            _versionComboBox.DropDownHeight = _versionComboBox.ItemHeight * Math.Clamp(_versionComboBox.Items.Count, 1, 7) + 2;
-        };
+        _versionComboBox.UseQuickList = true;
+        _versionComboBox.FontChanged += (_, _) => PrepareVersionList();
+        _versionComboBox.DpiChangedAfterParent += (_, _) => PrepareVersionList();
         _versionComboBox.SelectedIndexChanged += (_, _) =>
         {
             _versionToolTip.SetToolTip(_versionComboBox, GetSelectedVersion()?.DisplayName ?? "");
@@ -148,6 +140,16 @@ public sealed partial class MainForm : Form
             _closeButton.Click += (_, _) => Close();
             Controls.AddRange([_minimizeButton, _closeButton]);
         }
+    }
+
+    private void PrepareVersionList()
+    {
+        int longest = _versionComboBox.Items.Cast<DownpatchVersion>()
+            .Select(item => TextRenderer.MeasureText(item.DisplayName, _versionComboBox.Font).Width)
+            .DefaultIfEmpty(0).Max();
+        _versionComboBox.DropDownWidth = Math.Max(_versionComboBox.Width,
+            longest + SystemInformation.VerticalScrollBarWidth + LogicalToDeviceUnits(6));
+        _versionComboBox.DropDownHeight = _versionComboBox.ItemHeight * Math.Clamp(_versionComboBox.Items.Count, 1, 7) + 2;
     }
 
     private static void SetFieldLabel(Label label, string text, int left, int width)
