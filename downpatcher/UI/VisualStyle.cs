@@ -23,7 +23,13 @@ internal sealed class WindowGradient
     ];
 
     private Bitmap? _tile;
-    private Color _basis;
+    private Color _left, _right;
+    private static readonly Color DarkBase = MainForm.GetThemePalette(true).FormBack;
+    private static readonly Color LightBase = MainForm.GetThemePalette(false).FormBack;
+    private static readonly Color DarkLeft = MainForm.LerpColor(DarkBase, Color.Black, 0.09);
+    private static readonly Color DarkRight = Color.FromArgb(DarkBase.R + 10, DarkBase.G + 10, DarkBase.B + 10);
+    private static readonly Color LightShade = MainForm.LerpColor(LightBase, Color.Black, 0.065);
+    private static readonly Color LightTint = MainForm.LerpColor(LightBase, Color.White, 0.45);
 
     private WindowGradient(Form window) => window.Disposed += (_, _) => _tile?.Dispose();
 
@@ -42,17 +48,28 @@ internal sealed class WindowGradient
             offset.Offset(child.Left, child.Top);
 
         var cache = Cache.GetValue(window, static owner => new WindowGradient(owner));
-        using var brush = new TextureBrush(cache.GetTile(Math.Max(1, window.ClientSize.Width), window.BackColor));
+        Color left, right;
+        if (window is MainForm main)
+        {
+            left = MainForm.LerpColor(DarkLeft, LightTint, main.LightThemeMix);
+            right = MainForm.LerpColor(DarkRight, LightShade, main.LightThemeMix);
+        }
+        else
+        {
+            Color basis = window.BackColor;
+            bool light = basis.GetBrightness() > 0.5f;
+            left = MainForm.LerpColor(basis, Color.Black, light ? 0.06 : 0.035);
+            int lift = light ? 17 : 9;
+            right = Color.FromArgb(Math.Min(255, basis.R + lift), Math.Min(255, basis.G + lift), Math.Min(255, basis.B + lift));
+        }
+        using var brush = new TextureBrush(cache.GetTile(Math.Max(1, window.ClientSize.Width), left, right));
         brush.TranslateTransform(-offset.X, -offset.Y);
         graphics.FillRectangle(brush, control.ClientRectangle);
     }
 
-    private Bitmap GetTile(int width, Color basis)
+    private Bitmap GetTile(int width, Color start, Color end)
     {
-        if (_tile?.Width == width && _basis == basis) return _tile;
-        Color start = MainForm.LerpColor(basis, Color.Black, 0.09);
-        int lift = (int)Math.Round(6 + 38 * basis.GetBrightness());
-        Color end = Color.FromArgb(Math.Min(255, basis.R + lift), Math.Min(255, basis.G + lift), Math.Min(255, basis.B + lift));
+        if (_tile?.Width == width && _left == start && _right == end) return _tile;
         int[] pixels = new int[width * TileHeight];
         for (int x = 0; x < width; x++)
         {
@@ -74,7 +91,8 @@ internal sealed class WindowGradient
         finally { tile.UnlockBits(data); }
         _tile?.Dispose();
         _tile = tile;
-        _basis = basis;
+        _left = start;
+        _right = end;
         return tile;
     }
 }
@@ -263,9 +281,8 @@ public sealed partial class MainForm
     {
         _themeTransitionTimer.Stop();
         _targetDarkTheme = dark;
-        _themeTransitionFrame = 0;
-        _themeTransitionFrom = CaptureCurrentThemePalette();
-        _themeTransitionTo = GetThemePalette(dark);
+        _themeTransitionStartMix = LightThemeMix;
+        _themeTransitionStarted = Stopwatch.GetTimestamp();
         UpdateThemeToggleHint();
         _themeToggleButton.Invalidate();
         _themeTransitionTimer.Start();
@@ -273,25 +290,19 @@ public sealed partial class MainForm
 
     private void ThemeTransitionTimer_Tick(object? sender, EventArgs e)
     {
-        _themeTransitionFrame++;
-        double progress = Math.Min(1.0, (double)_themeTransitionFrame / ThemeTransitionFrames);
-        progress = progress * progress * (3.0 - 2.0 * progress);
-        ThemePalette palette = LerpThemePalette(_themeTransitionFrom, _themeTransitionTo, progress);
-        ApplyThemePalette(palette, _targetDarkTheme);
-        if (_themeTransitionFrame < ThemeTransitionFrames)
+        double target = _targetDarkTheme ? 0 : 1;
+        double durationMs = Math.Max(1, 300 * Math.Abs(target - _themeTransitionStartMix));
+        double progress = Stopwatch.GetElapsedTime(_themeTransitionStarted).TotalMilliseconds / durationMs;
+        if (progress >= 1)
         {
+            _themeTransitionTimer.Stop();
+            ApplyTheme(_targetDarkTheme);
             return;
         }
 
-        _themeTransitionTimer.Stop();
-        _isDarkTheme = _targetDarkTheme;
-        ApplyTheme(_isDarkTheme);
-    }
-
-    private ThemePalette CaptureCurrentThemePalette()
-    {
-        ThemePalette fallback = GetThemePalette(_isDarkTheme);
-        return new ThemePalette(BackColor, ForeColor, fallback.MutedTextColor, _steamUsernameTextBox.BackColor, _steamUsernameTextBox.ForeColor, fallback.InputBorder, _restoreBackupButton.BackColor, _restoreBackupButton.ForeColor, fallback.ButtonHover, fallback.ButtonDown, fallback.ErrorColor, fallback.SuccessColor, _consoleBox.BackColor, _consoleBox.ForeColor, _downloadAllFilesRadioButton.FlatAppearance.CheckedBackColor);
+        double eased = progress * progress * (3 - 2 * progress);
+        LightThemeMix = _themeTransitionStartMix + (target - _themeTransitionStartMix) * eased;
+        ApplyThemePalette(LerpThemePalette(GetThemePalette(true), GetThemePalette(false), LightThemeMix), _targetDarkTheme);
     }
 
     internal static ThemePalette GetThemePalette(bool dark)
@@ -350,6 +361,7 @@ public sealed partial class MainForm
     private void ApplyTheme(bool dark)
     {
         _targetDarkTheme = _isDarkTheme = dark;
+        LightThemeMix = dark ? 0 : 1;
         ApplyThemePalette(GetThemePalette(dark), dark);
         UpdateThemeToggleHint();
     }
@@ -418,6 +430,7 @@ public sealed partial class MainForm
         }
         else if (control is RadioButton radioButton)
         {
+            radioButton.Font = LightThemeMix < 0.5 ? _startButton.Font : Font;
             radioButton.BackColor = palette.FormBack;
             radioButton.ForeColor = palette.TextColor;
             radioButton.FlatStyle = FlatStyle.Flat;
@@ -441,7 +454,7 @@ public sealed partial class MainForm
             }
             else if (label == _titleLabel)
             {
-                label.ForeColor = dark ? Color.FromArgb(245, 247, 255) : Color.FromArgb(20, 24, 31);
+                label.ForeColor = LerpColor(Color.FromArgb(245, 247, 255), Color.FromArgb(20, 24, 31), LightThemeMix);
             }
             else if (string.IsNullOrWhiteSpace(label.Text))
             {
@@ -1036,11 +1049,15 @@ internal sealed class ActionButton : Button
     private ButtonTone _tone;
     private bool _spaceDown;
     private bool _hovered;
+    private readonly System.Windows.Forms.Timer _feedbackTimer = new() { Interval = 15 };
+    private double _feedback, _feedbackFrom, _feedbackTarget;
+    private long _feedbackStarted;
     private readonly ButtonGlyph _glyph;
 
     internal ActionButton(ButtonGlyph glyph = ButtonGlyph.None)
     {
         _glyph = glyph;
+        _feedbackTimer.Tick += (_, _) => Invalidate();
         FlatStyle = FlatStyle.Flat;
         UseVisualStyleBackColor = false;
         Cursor = Cursors.Hand;
@@ -1105,8 +1122,50 @@ internal sealed class ActionButton : Button
         base.OnLostFocus(e);
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _feedbackTimer.Dispose();
+        base.Dispose(disposing);
+    }
+
+    private double InteractionAmount(double target)
+    {
+        if (!Enabled || SystemInformation.HighContrast || !SystemInformation.IsMenuAnimationEnabled)
+        {
+            _feedbackTimer.Stop();
+            return _feedback = _feedbackTarget = target;
+        }
+        if (_feedbackTimer.Enabled)
+        {
+            double t = Math.Min(1, Stopwatch.GetElapsedTime(_feedbackStarted).TotalMilliseconds / 120);
+            _feedback = _feedbackFrom + (_feedbackTarget - _feedbackFrom) * t * t * (3 - 2 * t);
+            if (t >= 1) _feedbackTimer.Stop();
+        }
+        if (target != _feedbackTarget)
+        {
+            _feedbackFrom = _feedback;
+            _feedbackTarget = target;
+            _feedbackStarted = Stopwatch.GetTimestamp();
+            _feedbackTimer.Start();
+        }
+        return _feedback;
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!Visible)
+        {
+            _feedbackTimer.Stop();
+            _feedback = _feedbackTarget = 0;
+            _hovered = _spaceDown = false;
+        }
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
+        bool pressed = _spaceDown || (_hovered && Capture && MouseButtons.HasFlag(MouseButtons.Left));
+        double feedback = InteractionAmount(!Enabled ? 0 : pressed ? 2 : _hovered ? 1 : 0);
         Color surface = Parent?.BackColor ?? BackColor;
         Color fill = BackColor;
         Color ink = ForeColor;
@@ -1117,13 +1176,21 @@ internal sealed class ActionButton : Button
             border = MainForm.LerpColor(surface, border, 0.45);
             ink = MainForm.LerpColor(surface, ink, 0.55);
         }
-        else if (_spaceDown || (_hovered && Capture && MouseButtons.HasFlag(MouseButtons.Left)))
-            fill = FlatAppearance.MouseDownBackColor;
-        else if (_hovered)
-            fill = FlatAppearance.MouseOverBackColor;
+        else
+        {
+            fill = feedback <= 1
+                ? MainForm.LerpColor(fill, FlatAppearance.MouseOverBackColor, feedback)
+                : MainForm.LerpColor(FlatAppearance.MouseOverBackColor, FlatAppearance.MouseDownBackColor, feedback - 1);
+            if (_tone == ButtonTone.Quiet && feedback < 1)
+            {
+                int alpha = (int)Math.Round(255 * feedback);
+                fill = Color.FromArgb(alpha, fill);
+                border = Color.FromArgb(alpha, border);
+            }
+        }
 
         PaintSurface(e.Graphics, this, fill, border, Focused && ShowFocusCues ? ink : Color.Empty,
-            backgroundOnly: _tone == ButtonTone.Quiet && !_hovered && !_spaceDown);
+            backgroundOnly: _tone == ButtonTone.Quiet && feedback == 0);
         if (_glyph != ButtonGlyph.None)
         {
             PaintGlyph(e.Graphics, ink);
@@ -1294,6 +1361,47 @@ internal sealed class VersionComboBox : ComboBox
     internal Color FocusColor;
 
     internal VersionComboBox() => SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ComboBoxInfo
+    {
+        public int Size;
+        public Rectangle ItemBounds, ButtonBounds; // Native RECTs, used only for their layout.
+        public uint ButtonState;
+        public nint Combo, Item, List;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetComboBoxInfo(nint combo, ref ComboBoxInfo info);
+
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SetWindowTheme(nint window, string? theme, string? classes);
+
+    private nint _themedPopup;
+    private string? _popupTheme;
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        _themedPopup = 0;
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void OnDropDown(EventArgs e)
+    {
+        base.OnDropDown(e);
+        // The popup owns its scrollbar and has a separate HWND from the closed field.
+        var info = new ComboBoxInfo { Size = Marshal.SizeOf<ComboBoxInfo>() };
+        if (GetComboBoxInfo(Handle, ref info) && info.List != 0)
+        {
+            string? theme = SystemInformation.HighContrast ? null :
+                BackColor.GetBrightness() < 0.5f ? "DarkMode_Explorer" : "Explorer";
+            if ((_themedPopup != info.List || _popupTheme != theme) && SetWindowTheme(info.List, theme, null) == 0)
+            {
+                _themedPopup = info.List;
+                _popupTheme = theme;
+            }
+        }
+    }
 
     protected override void OnSelectedIndexChanged(EventArgs e)
     {

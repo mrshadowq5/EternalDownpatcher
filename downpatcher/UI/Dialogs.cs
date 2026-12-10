@@ -314,9 +314,7 @@ public sealed class SettingsForm : Form
     private readonly Font _headingFont;
     private string _currentPage = "";
 
-    private Color _back;
-    private Color _panel;
-    private Color _input;
+    private MainForm.ThemePalette _palette;
     private Color _text;
     private Color _link;
 
@@ -410,21 +408,27 @@ public sealed class SettingsForm : Form
 
     private void SetColors()
     {
-        var palette = MainForm.GetThemePalette(_darkMode);
-        _back = palette.FormBack;
-        _panel = _darkMode ? Color.FromArgb(30, 34, 41) : Color.FromArgb(214, 219, 222);
-        _input = palette.InputBack;
-        _text = palette.TextColor;
-        _link = _darkMode ? Color.FromArgb(77, 163, 255) : palette.AccentColor;
+        var theme = MainForm.GetThemePalette(_darkMode);
+        Color Shade(Color color) => MainForm.LerpColor(color, Color.Black, _darkMode ? 0.26 : 0.10);
+        _palette = theme with
+        {
+            FormBack = Shade(theme.FormBack),
+            InputBack = Shade(theme.InputBack),
+            ButtonBack = Shade(theme.ButtonBack),
+            AccentColor = Shade(theme.AccentColor),
+            MutedTextColor = _darkMode ? theme.MutedTextColor : Shade(theme.MutedTextColor)
+        };
+        _text = _palette.TextColor;
+        _link = _darkMode ? Color.FromArgb(77, 163, 255) : _palette.AccentColor;
     }
 
     private void BuildInterface()
     {
-        _excludedDrivesList.BackColor = _input;
+        _excludedDrivesList.BackColor = _palette.InputBack;
         _excludedDrivesList.ForeColor = _text;
         _excludedDrivesList.BorderStyle = BorderStyle.FixedSingle;
 
-        BackColor = _back;
+        BackColor = _palette.FormBack;
         ForeColor = _text;
 
         FlowLayoutPanel topPanel = new()
@@ -453,8 +457,8 @@ public sealed class SettingsForm : Form
 
         foreach (var option in _pageInputs.OfType<CheckBox>())
         {
-            option.FlatAppearance.CheckedBackColor = MainForm.GetThemePalette(_darkMode).AccentColor;
-            option.BackColor = _panel;
+            option.FlatAppearance.CheckedBackColor = _palette.AccentColor;
+            option.BackColor = _palette.InputBack;
             option.ForeColor = _text;
             option.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             option.FlatStyle = FlatStyle.Flat;
@@ -495,8 +499,8 @@ public sealed class SettingsForm : Form
         _okButton.Margin = _cancelButton.Margin;
         _okButton.Click += OkButton_Click;
 
-        _okButton.SetTheme(MainForm.GetThemePalette(_darkMode), ButtonTone.Primary);
-        _cancelButton.SetTheme(MainForm.GetThemePalette(_darkMode));
+        _okButton.SetTheme(_palette, ButtonTone.Primary);
+        _cancelButton.SetTheme(_palette);
 
         buttonsPanel.Controls.Add(_cancelButton);
         buttonsPanel.Controls.Add(_okButton);
@@ -556,12 +560,11 @@ public sealed class SettingsForm : Form
         _languageComboBox.Width = LogicalToDeviceUnits(175);
         _languageComboBox.Anchor = AnchorStyles.Left;
         _languageComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        _languageComboBox.BackColor = _input;
+        _languageComboBox.BackColor = _palette.InputBack;
         _languageComboBox.ForeColor = _text;
         _languageComboBox.FlatStyle = FlatStyle.Flat;
-        var palette = MainForm.GetThemePalette(_darkMode);
-        _languageComboBox.EdgeColor = MainForm.LerpColor(_input, palette.InputBorder, 0.78);
-        _languageComboBox.FocusColor = palette.AccentColor;
+        _languageComboBox.EdgeColor = MainForm.LerpColor(_palette.InputBack, _palette.InputBorder, 0.78);
+        _languageComboBox.FocusColor = _palette.AccentColor;
 
         if (_languageComboBox.Items.Count == 0)
         {
@@ -596,7 +599,7 @@ public sealed class SettingsForm : Form
         g.TranslateTransform(35 * dpi, (_festiveSnow.ClientSize.Height - 1) / 2f);
         g.ScaleTransform(0.78f * dpi, 0.78f * dpi);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var pen = new Pen(MainForm.GetThemePalette(_darkMode).MutedTextColor, 1.6f)
+        using var pen = new Pen(_palette.MutedTextColor, 1.6f)
         { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         PointF[] fork = [new(-2.7f, -6.5f), new(0, -4), new(2.7f, -6.5f)];
         for (int arm = 0; arm < 6; arm++)
@@ -623,7 +626,7 @@ public sealed class SettingsForm : Form
         AddOptionNote(_reuseGameFiles, "ReuseNote");
         _gamePage.AddRow(_searchAllLocalDrives, indent: 20);
         var drivesLabel = LocalizedLabel("ExcludedDrives");
-        drivesLabel.ForeColor = MainForm.GetThemePalette(_darkMode).MutedTextColor;
+        drivesLabel.ForeColor = _palette.MutedTextColor;
         _gamePage.AddRow(drivesLabel, gap: 3, indent: 40);
         _excludedDrivesList.Height = Math.Clamp(_excludedDrivesList.Items.Count, 1, 4)
             * _excludedDrivesList.ItemHeight + 2 * SystemInformation.BorderSize.Height + 2;
@@ -649,7 +652,7 @@ public sealed class SettingsForm : Form
     private void AddOptionNote(CheckBox option, string key)
     {
         var note = LocalizedLabel(key);
-        note.ForeColor = MainForm.GetThemePalette(_darkMode).MutedTextColor;
+        note.ForeColor = _palette.MutedTextColor;
         note.Visible = option.Checked;
         void ToggleNote(object? sender, EventArgs e) => note.Visible = option.Checked;
         option.CheckedChanged += ToggleNote;
@@ -719,7 +722,7 @@ public sealed class SettingsForm : Form
     }
 
     private void StyleButton(ActionButton button, bool active) =>
-        button.SetTheme(MainForm.GetThemePalette(_darkMode), active ? ButtonTone.Selected : ButtonTone.Quiet);
+        button.SetTheme(_palette, active ? ButtonTone.Selected : ButtonTone.Quiet);
 
     private string T(string key) => UiText.Get(SelectedLanguage, key);
 

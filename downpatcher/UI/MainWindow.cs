@@ -58,10 +58,9 @@ public sealed partial class MainForm : Form
     private readonly System.Windows.Forms.Timer _themeTransitionTimer = new();
     private bool _isDarkTheme;
     private bool _targetDarkTheme;
-    private int _themeTransitionFrame;
-    private const int ThemeTransitionFrames = 16;
-    private ThemePalette _themeTransitionFrom;
-    private ThemePalette _themeTransitionTo;
+    private long _themeTransitionStarted;
+    private double _themeTransitionStartMix;
+    internal double LightThemeMix { get; private set; }
     private readonly List<DownpatchVersion> _versions = [];
     private string? _versionDataFolder;
     private CancellationTokenSource? _versionDataCancellation;

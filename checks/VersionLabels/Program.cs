@@ -425,7 +425,9 @@ internal static class Checks
                 float left = background.GetPixel(1, 2).GetBrightness();
                 float middle = background.GetPixel(background.Width / 2, 2).GetBrightness();
                 float right = background.GetPixel(background.Width - 2, 2).GetBrightness();
-                Assert(left < middle && middle < right, "Window background does not lighten from left to right");
+                bool lightOnLeft = window == main && !dark;
+                Assert(lightOnLeft ? left > middle && middle > right : left < middle && middle < right,
+                    $"Unexpected gradient direction on {window.GetType().Name} (dark theme: {dark})");
                 int blendedColumns = 0;
                 for (int x = 1; x < background.Width - 1; x++)
                 {
