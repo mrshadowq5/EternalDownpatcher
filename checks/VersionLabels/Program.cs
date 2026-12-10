@@ -144,6 +144,7 @@ internal static class Checks
         CheckLateAppUpdateCancellation();
         Task.Run(() => CheckDriveReuseAsync(scratch)).GetAwaiter().GetResult();
         CheckUpdatePreviews();
+        CheckWindowGradients();
         CheckUpdateButton(scratch);
         Task.Run(() => AppUpdateChecks.RunAsync(scratch)).GetAwaiter().GetResult();
         CheckDownloaderErrorsAndLog();
@@ -402,6 +403,42 @@ internal static class Checks
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => reply(request, token);
     }
 
+    private static Bitmap RenderWindowBackground(Form form)
+    {
+        var bitmap = new Bitmap(form.ClientSize.Width, form.ClientSize.Height);
+        using var graphics = Graphics.FromImage(bitmap);
+        using var paint = new PaintEventArgs(graphics, form.ClientRectangle);
+        form.GetType().GetMethod("OnPaintBackground", Hidden)!.Invoke(form, [paint]);
+        return bitmap;
+    }
+
+    private static void CheckWindowGradients()
+    {
+        foreach (bool dark in new[] { false, true })
+        {
+            var preferences = new UserSettings { DarkMode = dark };
+            using var main = new MainForm(preferences, _ => true);
+            using var settings = new SettingsForm(preferences);
+            foreach (Form window in new Form[] { main, settings })
+            {
+                using var background = RenderWindowBackground(window);
+                float left = background.GetPixel(1, 2).GetBrightness();
+                float middle = background.GetPixel(background.Width / 2, 2).GetBrightness();
+                float right = background.GetPixel(background.Width - 2, 2).GetBrightness();
+                Assert(left < middle && middle < right, "Window background does not lighten from left to right");
+                int blendedColumns = 0;
+                for (int x = 1; x < background.Width - 1; x++)
+                {
+                    var shades = Enumerable.Range(0, 8).Select(y => (int)background.GetPixel(x, y).G).ToArray();
+                    int spread = shades.Max() - shades.Min();
+                    if (spread > 1) throw new Exception("Gradient dither introduced visible noise");
+                    if (spread == 1) blendedColumns++;
+                }
+                Assert(blendedColumns > background.Width / 2, "Gradient is rendered in solid vertical bands");
+            }
+        }
+    }
+
     private static void CheckUpdateButton(string scratch)
     {
         const string zip = "DEDownpatcher9.0-win-x64.zip";
@@ -447,11 +484,16 @@ internal static class Checks
             Assert(icon.FlatAppearance.BorderSize == 0 && icon.BackColor == form.BackColor, "Toolbar icon has a button frame");
             using var pixels = new Bitmap(icon.Width, icon.Height);
             icon.DrawToBitmap(pixels, new Rectangle(Point.Empty, pixels.Size));
-            int background = form.BackColor.ToArgb();
-            Assert(Enumerable.Range(0, pixels.Width).All(x => pixels.GetPixel(x, 0).ToArgb() == background &&
-                    pixels.GetPixel(x, pixels.Height - 1).ToArgb() == background) &&
-                Enumerable.Range(0, pixels.Height).All(y => pixels.GetPixel(0, y).ToArgb() == background &&
-                    pixels.GetPixel(pixels.Width - 1, y).ToArgb() == background), "Toolbar icon painted a visible border");
+            using var backdrop = RenderWindowBackground(form);
+            bool MatchesWindow(int x, int y)
+            {
+                Color actual = pixels.GetPixel(x, y), expected = backdrop.GetPixel(icon.Left + x, icon.Top + y);
+                return Math.Abs(actual.R - expected.R) <= 1 && Math.Abs(actual.G - expected.G) <= 1 &&
+                    Math.Abs(actual.B - expected.B) <= 1;
+            }
+            Assert(Enumerable.Range(0, pixels.Width).All(x => MatchesWindow(x, 0) && MatchesWindow(x, pixels.Height - 1)) &&
+                Enumerable.Range(0, pixels.Height).All(y => MatchesWindow(0, y) && MatchesWindow(pixels.Width - 1, y)),
+                "Toolbar icon painted a visible border over the gradient");
         }
         void Until(Func<bool> done)
         {

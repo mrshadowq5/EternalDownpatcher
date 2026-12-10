@@ -5,9 +5,140 @@ using System.Runtime.InteropServices;
 
 namespace EternalDownpatcher.WinForms;
 
+internal sealed class WindowGradient
+{
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Form, WindowGradient> Cache = new();
+    private const int TileHeight = 8;
+    // Bayer thresholds distribute the fractional part of each shade over neighbouring pixels.
+    private static readonly byte[] Thresholds =
+    [
+         0, 48, 12, 60,  3, 51, 15, 63,
+        32, 16, 44, 28, 35, 19, 47, 31,
+         8, 56,  4, 52, 11, 59,  7, 55,
+        40, 24, 36, 20, 43, 27, 39, 23,
+         2, 50, 14, 62,  1, 49, 13, 61,
+        34, 18, 46, 30, 33, 17, 45, 29,
+        10, 58,  6, 54,  9, 57,  5, 53,
+        42, 26, 38, 22, 41, 25, 37, 21
+    ];
+
+    private Bitmap? _tile;
+    private Color _basis;
+
+    private WindowGradient(Form window) => window.Disposed += (_, _) => _tile?.Dispose();
+
+    internal static void Paint(Graphics graphics, Control control, Color fallback)
+    {
+        var window = control.FindForm();
+        if (window is not (MainForm or SettingsForm))
+        {
+            using var solid = new SolidBrush(fallback);
+            graphics.FillRectangle(solid, control.ClientRectangle);
+            return;
+        }
+
+        Point offset = Point.Empty;
+        for (Control? child = control; child != null && child != window; child = child.Parent)
+            offset.Offset(child.Left, child.Top);
+
+        var cache = Cache.GetValue(window, static owner => new WindowGradient(owner));
+        using var brush = new TextureBrush(cache.GetTile(Math.Max(1, window.ClientSize.Width), window.BackColor));
+        brush.TranslateTransform(-offset.X, -offset.Y);
+        graphics.FillRectangle(brush, control.ClientRectangle);
+    }
+
+    private Bitmap GetTile(int width, Color basis)
+    {
+        if (_tile?.Width == width && _basis == basis) return _tile;
+        Color start = MainForm.LerpColor(basis, Color.Black, 0.09);
+        int lift = (int)Math.Round(6 + 38 * basis.GetBrightness());
+        Color end = Color.FromArgb(Math.Min(255, basis.R + lift), Math.Min(255, basis.G + lift), Math.Min(255, basis.B + lift));
+        int[] pixels = new int[width * TileHeight];
+        for (int x = 0; x < width; x++)
+        {
+            double t = (double)x / Math.Max(1, width - 1);
+            double red = start.R + t * (end.R - start.R);
+            double green = start.G + t * (end.G - start.G);
+            double blue = start.B + t * (end.B - start.B);
+            for (int y = 0; y < TileHeight; y++)
+            {
+                double threshold = (Thresholds[y * TileHeight + x % TileHeight] + 0.5) / Thresholds.Length;
+                pixels[y * width + x] = Color.FromArgb((int)(red + threshold), (int)(green + threshold),
+                    (int)(blue + threshold)).ToArgb();
+            }
+        }
+
+        var tile = new Bitmap(width, TileHeight, PixelFormat.Format32bppPArgb);
+        var data = tile.LockBits(new Rectangle(0, 0, width, TileHeight), ImageLockMode.WriteOnly, tile.PixelFormat);
+        try { Marshal.Copy(pixels, 0, data.Scan0, pixels.Length); }
+        finally { tile.UnlockBits(data); }
+        _tile?.Dispose();
+        _tile = tile;
+        _basis = basis;
+        return tile;
+    }
+}
+
+internal static class WindowCaption
+{
+    internal const int Height = 30;
+
+    internal static void HitTest(Form form, ref Message m, int right, bool showIcon)
+    {
+        if (m.Msg != 0x0084 || m.Result != 1 || form.FormBorderStyle != FormBorderStyle.None) return; // WM_NCHITTEST, HTCLIENT
+        long coordinates = m.LParam.ToInt64();
+        var point = form.PointToClient(new Point((short)coordinates, (short)(coordinates >> 16)));
+        if (point.Y >= 0 && point.Y < form.LogicalToDeviceUnits(Height) && point.X < right)
+            m.Result = showIcon && point.X < form.LogicalToDeviceUnits(30) ? 3 : 2; // HTSYSMENU or HTCAPTION
+    }
+
+    internal static void Paint(Form form, Graphics graphics, int right, bool showIcon)
+    {
+        if (form.FormBorderStyle != FormBorderStyle.None) return;
+        int height = form.LogicalToDeviceUnits(Height);
+        int iconSize = form.LogicalToDeviceUnits(16);
+        if (showIcon && form.Icon is not null)
+            graphics.DrawIcon(form.Icon, new Rectangle(form.LogicalToDeviceUnits(8), (height - iconSize) / 2, iconSize, iconSize));
+        var title = Rectangle.FromLTRB(form.LogicalToDeviceUnits(showIcon ? 30 : 12), 0, right, height);
+        TextRenderer.DrawText(graphics, form.Text, form.Font, title, form.ForeColor, TextFormatFlags.VerticalCenter |
+            TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+    }
+}
+
 public sealed partial class MainForm
 {
     #region Theme
+
+    private const int CaptionHeight = WindowCaption.Height;
+    private readonly ActionButton _minimizeButton = new(ButtonGlyph.Minimize);
+    private readonly ActionButton _closeButton = new(ButtonGlyph.Close);
+    private bool UsesThemedCaption => FormBorderStyle == FormBorderStyle.None;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            if (UsesThemedCaption)
+                parameters.Style |= 0x00080000 | 0x00020000; // WS_SYSMENU | WS_MINIMIZEBOX
+            return parameters;
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        WindowCaption.HitTest(this, ref m, _minimizeButton.Left, showIcon: true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        WindowCaption.Paint(this, e.Graphics, _minimizeButton.Left, showIcon: true);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e) =>
+        WindowGradient.Paint(e.Graphics, this, BackColor);
 
     private void PaintVersionItem(object? sender, DrawItemEventArgs e)
     {
@@ -87,8 +218,7 @@ public sealed partial class MainForm
         Color accent = checkBox.FlatAppearance.CheckedBackColor;
         Color backgroundColor = checkBox.BackColor;
         Color textColor = checkBox.Enabled ? checkBox.ForeColor : LerpColor(backgroundColor, checkBox.ForeColor, 0.65);
-        using SolidBrush background = new(backgroundColor);
-        graphics.FillRectangle(background, checkBox.ClientRectangle);
+        WindowGradient.Paint(graphics, checkBox, backgroundColor);
 
         float scale = checkBox.DeviceDpi / 96F;
         int size = (int)Math.Round(13 * scale);
@@ -178,7 +308,7 @@ public sealed partial class MainForm
             MutedTextColor: Color.FromArgb(69, 79, 88),
             InputBack: Color.FromArgb(226, 230, 232),
             InputFore: ink,
-            InputBorder: Color.FromArgb(89, 103, 114),
+            InputBorder: Color.FromArgb(155, 168, 179),
             ButtonBack: Color.FromArgb(188, 197, 204),
             ButtonFore: ink,
             ButtonHover: Color.FromArgb(177, 190, 199),
@@ -267,7 +397,7 @@ public sealed partial class MainForm
             ButtonTone tone = ButtonTone.Secondary;
             if (action == _startButton)
                 tone = _isRunning && !_isRestoringBackup ? ButtonTone.Danger : ButtonTone.Primary;
-            else if (action == _copyLogButton || action == _openOutputFolderButton || action == _selectDownpatchFolderButton)
+            else if (action == _minimizeButton || action == _closeButton || action == _copyLogButton || action == _openOutputFolderButton || action == _selectDownpatchFolderButton)
                 tone = ButtonTone.Quiet;
             action.SetTheme(palette, tone);
         }
@@ -304,7 +434,7 @@ public sealed partial class MainForm
         }
         else if (control is Label label)
         {
-            label.BackColor = palette.FormBack;
+            label.BackColor = Color.Transparent;
             if (label == _gameFolderStatusLabel || label == _requiredFieldsLabel)
             {
                 ApplyStatusLabelColors(palette);
@@ -324,7 +454,7 @@ public sealed partial class MainForm
         }
         else
         {
-            control.BackColor = palette.FormBack;
+            control.BackColor = control == _downloadModePanel ? Color.Transparent : palette.FormBack;
             control.ForeColor = palette.TextColor;
         }
 
@@ -339,6 +469,9 @@ public sealed partial class MainForm
         bool enabled = _versionComboBox.Enabled;
         Color muted = LerpColor(palette.FormBack, palette.TextColor, 0.65);
         _versionLabel.ForeColor = enabled ? palette.TextColor : muted;
+        _versionComboBox.EdgeColor = LerpColor(palette.InputBack, palette.InputBorder, enabled ? 0.78 : 0.42);
+        _versionComboBox.FocusColor = palette.AccentColor;
+        _versionComboBox.Invalidate();
         _versionComboBox.ForeColor = enabled ? palette.InputFore : muted;
         _versionComboBox.BackColor = enabled ? palette.InputBack : LerpColor(palette.FormBack, palette.InputBack, 0.5);
     }
@@ -408,7 +541,7 @@ public sealed partial class MainForm
             ? (pressed ? button.FlatAppearance.MouseDownBackColor : button.FlatAppearance.MouseOverBackColor)
             : button.BackColor;
         ActionButton.PaintSurface(g, button, surface, surface,
-            button.Focused && ShowFocusCues ? ink : Color.Empty, inset: 2);
+            button.Focused && ShowFocusCues ? ink : Color.Empty, inset: 2, backgroundOnly: !button.Enabled || !hovered);
         var state = g.Save();
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float scale = button.DeviceDpi / 96f;
@@ -619,7 +752,7 @@ public sealed partial class MainForm
         {
             Color surface = Parent?.BackColor ?? BackColor;
             Color ink = Parent?.ForeColor ?? ForeColor;
-            ActionButton.PaintSurface(e.Graphics, this, surface, surface, Focused && ShowFocusCues ? ink : Color.Empty);
+            ActionButton.PaintSurface(e.Graphics, this, surface, surface, Focused && ShowFocusCues ? ink : Color.Empty, backgroundOnly: true);
             float scale = Math.Min(ClientSize.Width / 27f, (ClientSize.Height - 4) / (float)_sprite.Height);
             var state = e.Graphics.Save();
             e.Graphics.TranslateTransform(ClientSize.Width / 2f, ClientSize.Height - 2);
@@ -896,10 +1029,11 @@ internal sealed class LayeredSnowSurface : IDisposable
 #region Buttons and input controls
 
 internal enum ButtonTone { Secondary, Primary, Selected, Quiet, Danger }
-internal enum ButtonGlyph { None, Copy, Folder, OpenFolder }
+internal enum ButtonGlyph { None, Copy, Folder, OpenFolder, Minimize, Close }
 
 internal sealed class ActionButton : Button
 {
+    private ButtonTone _tone;
     private bool _spaceDown;
     private bool _hovered;
     private readonly ButtonGlyph _glyph;
@@ -915,6 +1049,7 @@ internal sealed class ActionButton : Button
 
     internal void SetTheme(MainForm.ThemePalette palette, ButtonTone tone = ButtonTone.Secondary)
     {
+        _tone = tone;
         Color blue = MainForm.LerpColor(palette.AccentColor, Color.FromArgb(51, 96, 168), 0.55);
         BackColor = tone switch
         {
@@ -987,7 +1122,8 @@ internal sealed class ActionButton : Button
         else if (_hovered)
             fill = FlatAppearance.MouseOverBackColor;
 
-        PaintSurface(e.Graphics, this, fill, border, Focused && ShowFocusCues ? ink : Color.Empty);
+        PaintSurface(e.Graphics, this, fill, border, Focused && ShowFocusCues ? ink : Color.Empty,
+            backgroundOnly: _tone == ButtonTone.Quiet && !_hovered && !_spaceDown);
         if (_glyph != ButtonGlyph.None)
         {
             PaintGlyph(e.Graphics, ink);
@@ -1012,7 +1148,14 @@ internal sealed class ActionButton : Button
         graphics.TranslateTransform(Width / 2 + offset, Height / 2 + offset);
         PointF At(int x, int y) => new(MathF.Round(x * scale), MathF.Round(y * scale));
         using var pen = new Pen(ink, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        if (_glyph == ButtonGlyph.Copy)
+        if (_glyph == ButtonGlyph.Minimize)
+            graphics.DrawLine(pen, At(-5, 0), At(5, 0));
+        else if (_glyph == ButtonGlyph.Close)
+        {
+            graphics.DrawLine(pen, At(-4, -4), At(4, 4));
+            graphics.DrawLine(pen, At(-4, 4), At(4, -4));
+        }
+        else if (_glyph == ButtonGlyph.Copy)
         {
             graphics.DrawLines(pen, new[] { At(-6, 3), At(-6, -7), At(2, -7) });
             graphics.DrawPolygon(pen, new[] { At(-2, -3), At(6, -3), At(6, 7), At(-2, 7) });
@@ -1032,9 +1175,10 @@ internal sealed class ActionButton : Button
         graphics.Restore(state);
     }
 
-    internal static void PaintSurface(Graphics graphics, Control control, Color fill, Color border, Color focus, int inset = 0)
+    internal static void PaintSurface(Graphics graphics, Control control, Color fill, Color border, Color focus, int inset = 0, bool backgroundOnly = false)
     {
-        graphics.Clear(control.Parent?.BackColor ?? control.BackColor);
+        WindowGradient.Paint(graphics, control, control.Parent?.BackColor ?? control.BackColor);
+        if (backgroundOnly && focus.IsEmpty) return;
         float scale = control.DeviceDpi / 96f;
         RectangleF bounds = new(scale / 2, scale / 2, control.Width - scale, control.Height - scale);
         bounds.Inflate(-inset * scale, -inset * scale);
@@ -1046,8 +1190,11 @@ internal sealed class ActionButton : Button
         path.AddRoundedRectangle(bounds, radius);
         using var brush = new SolidBrush(fill);
         using var edge = new Pen(border, scale);
-        graphics.FillPath(brush, path);
-        graphics.DrawPath(edge, path);
+        if (!backgroundOnly)
+        {
+            graphics.FillPath(brush, path);
+            graphics.DrawPath(edge, path);
+        }
         if (!focus.IsEmpty && Math.Min(bounds.Width, bounds.Height) > 6 * scale)
         {
             bounds.Inflate(-2 * scale, -2 * scale);
@@ -1143,36 +1290,37 @@ internal sealed class InputFrame : Panel
 
 internal sealed class VersionComboBox : ComboBox
 {
-    protected override void OnEnabledChanged(EventArgs e)
+    internal Color EdgeColor;
+    internal Color FocusColor;
+
+    internal VersionComboBox() => SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+
+    protected override void OnSelectedIndexChanged(EventArgs e)
     {
-        SetStyle(ControlStyles.UserPaint, !Enabled);
-        base.OnEnabledChanged(e);
+        base.OnSelectedIndexChanged(e);
         Invalidate();
     }
 
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (Enabled)
-        {
-            base.OnPaint(e);
-            return;
-        }
-
-        // Windows draws the native disabled arrow on a light system button even in the dark theme.
-        var bounds = ClientRectangle;
-        if (bounds.Width < 2 || bounds.Height < 2) return;
-        e.Graphics.Clear(BackColor);
-        using var border = new Pen(MainForm.LerpColor(BackColor, ForeColor, 0.4));
-        e.Graphics.DrawRectangle(border, 0, 0, bounds.Width - 1, bounds.Height - 1);
-        int inset = LogicalToDeviceUnits(4);
-        int arrowWidth = SystemInformation.VerticalScrollBarWidth;
-        var textBounds = Rectangle.FromLTRB(inset, 0, Math.Max(inset, bounds.Width - arrowWidth), bounds.Height);
-        TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, ForeColor,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-        int center = bounds.Width - arrowWidth / 2 - 1;
-        int top = (bounds.Height - inset) / 2;
-        using var ink = new SolidBrush(ForeColor);
-        e.Graphics.FillPolygon(ink, new Point[] { new(center - inset, top), new(center + inset, top), new(center, top + inset) });
+        Color edge = Focused && Enabled ? FocusColor : EdgeColor;
+        ActionButton.PaintSurface(e.Graphics, this, BackColor, edge, Color.Empty);
+        int inset = LogicalToDeviceUnits(6);
+        int center = Width - LogicalToDeviceUnits(11);
+        var textBounds = Rectangle.FromLTRB(inset, 0, center - inset, Height);
+        TextRenderer.DrawText(e.Graphics, GetItemText(SelectedItem), Font, textBounds, ForeColor,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+            TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        float scale = DeviceDpi / 96f;
+        float y = Height / 2f - scale;
+        using var pen = new Pen(MainForm.LerpColor(BackColor, ForeColor, 0.72), 1.4f * scale)
+            { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        e.Graphics.DrawLines(pen, new PointF[] { new(center - 3 * scale, y),
+            new(center, y + 3 * scale), new(center + 3 * scale, y) });
     }
 }
 

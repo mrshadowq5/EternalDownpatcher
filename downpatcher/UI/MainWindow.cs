@@ -93,11 +93,11 @@ public sealed partial class MainForm : Form
         BackColor = palette.FormBack;
         ForeColor = palette.TextColor;
         SuspendLayout();
-        Text = "Downpatcher (Eternal)";
+        Text = "Eternal Downpatcher";
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(720, 455);
-        MinimumSize = new Size(736, 494);
-        FormBorderStyle = FormBorderStyle.FixedSingle;
+        FormBorderStyle = SystemInformation.HighContrast ? FormBorderStyle.FixedSingle : FormBorderStyle.None;
+        ClientSize = new Size(720, 455 + (UsesThemedCaption ? CaptionHeight : 0));
+        MinimumSize = Size;
         MaximizeBox = false;
         Font = new Font("Segoe UI", 9F);
         Icon? appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);

@@ -274,6 +274,7 @@ public sealed class SettingsForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             Dock = DockStyle.Top;
             ColumnCount = 1;
+            BackColor = Color.Transparent;
             ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             Visible = false;
         }
@@ -295,7 +296,8 @@ public sealed class SettingsForm : Form
     private readonly ActionButton _languageTabButton = new();
     private readonly ActionButton _downpatchTabButton = new();
     private readonly ActionButton _infoTabButton = new();
-    private readonly ComboBox _languageComboBox = new();
+    private readonly VersionComboBox _languageComboBox = new();
+    private readonly ActionButton _captionClose = new(ButtonGlyph.Close);
     private readonly CheckBox _createBackupCheckBox = new();
     private readonly CheckBox _reuseGameFiles = new();
     private readonly CheckBox _rememberGameFolder = new();
@@ -357,8 +359,10 @@ public sealed class SettingsForm : Form
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(400, 390);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
+        FormBorderStyle = SystemInformation.HighContrast ? FormBorderStyle.FixedDialog : FormBorderStyle.None;
+        int captionHeight = FormBorderStyle == FormBorderStyle.None ? WindowCaption.Height : 0;
+        ClientSize = new Size(400, 390 + captionHeight);
+        Padding = new Padding(0, captionHeight, 0, 0);
         MaximizeBox = false;
         MinimizeBox = false;
         Font = new Font("Segoe UI", 9F);
@@ -367,6 +371,16 @@ public sealed class SettingsForm : Form
         SetColors();
         InitializeSocialIcons();
         BuildInterface();
+        if (captionHeight > 0)
+        {
+            _captionClose.SetBounds(ClientSize.Width - 46, 0, 46, captionHeight);
+            _captionClose.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _captionClose.TabStop = false;
+            _captionClose.DialogResult = DialogResult.Cancel;
+            _captionClose.Click += (_, _) => Close();
+            StyleButton(_captionClose, false);
+            Controls.Add(_captionClose);
+        }
         BuildGamePage();
         BuildAppearancePage();
         BuildInfoPage();
@@ -378,6 +392,21 @@ public sealed class SettingsForm : Form
         _seasonOwner?.AttachSettingsSnow(this);
         if (_seasonOwner != null) _seasonOwner.SeasonChanged += UpdateSnowOption;
     }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        WindowCaption.HitTest(this, ref m, _captionClose.Left, showIcon: false);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        WindowCaption.Paint(this, e.Graphics, _captionClose.Left, showIcon: false);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e) =>
+        WindowGradient.Paint(e.Graphics, this, BackColor);
 
     private void SetColors()
     {
@@ -402,7 +431,7 @@ public sealed class SettingsForm : Form
         {
             Dock = DockStyle.Top,
             Height = 38,
-            BackColor = _back,
+            BackColor = Color.Transparent,
             WrapContents = false,
             Padding = new Padding(12, 6, 12, 0)
         };
@@ -441,7 +470,7 @@ public sealed class SettingsForm : Form
         {
             Dock = DockStyle.Bottom,
             Height = 40,
-            BackColor = _back,
+            BackColor = Color.Transparent,
             Padding = new Padding(10, 7, 10, 7)
         };
 
@@ -451,7 +480,7 @@ public sealed class SettingsForm : Form
             Width = 160,
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
-            BackColor = _back
+            BackColor = Color.Transparent
         };
 
         _cancelButton.Size = new Size(72, 25);
@@ -475,7 +504,7 @@ public sealed class SettingsForm : Form
 
         _contentPanel.Dock = DockStyle.Fill;
         _contentPanel.AutoScroll = true;
-        _contentPanel.BackColor = _panel;
+        _contentPanel.BackColor = Color.Transparent;
         _contentPanel.Padding = new Padding(16, 12, 16, 8);
         _contentPanel.Controls.AddRange([_gamePage, _appearancePage, _infoPage]);
 
@@ -486,7 +515,7 @@ public sealed class SettingsForm : Form
 
     private Label PageLabel(string text, bool heading = false)
     {
-        var label = new Label { AutoSize = true, Dock = DockStyle.Fill, Text = text, ForeColor = _text, UseMnemonic = false };
+        var label = new Label { AutoSize = true, BackColor = Color.Transparent, Dock = DockStyle.Fill, Text = text, ForeColor = _text, UseMnemonic = false };
         if (heading) label.Font = _headingFont;
         return label;
     }
@@ -530,6 +559,9 @@ public sealed class SettingsForm : Form
         _languageComboBox.BackColor = _input;
         _languageComboBox.ForeColor = _text;
         _languageComboBox.FlatStyle = FlatStyle.Flat;
+        var palette = MainForm.GetThemePalette(_darkMode);
+        _languageComboBox.EdgeColor = MainForm.LerpColor(_input, palette.InputBorder, 0.78);
+        _languageComboBox.FocusColor = palette.AccentColor;
 
         if (_languageComboBox.Items.Count == 0)
         {
@@ -628,6 +660,7 @@ public sealed class SettingsForm : Form
     private void BuildInfoPage()
     {
         _versionLabel.AutoSize = true;
+        _versionLabel.BackColor = Color.Transparent;
         _versionLabel.Font = _headingFont;
         _versionLabel.Text = $"EternalDownpatcher {MainForm.AppVersion}";
         _infoPage.AddRow(_versionLabel, gap: 6);
@@ -665,6 +698,8 @@ public sealed class SettingsForm : Form
         _festiveSnow.AccessibleName = T("SeasonalSnow");
         _festiveSnow.AccessibleDescription = T("FestiveSnowDescription");
         Text = T("Settings");
+        _captionClose.AccessibleName = SelectedLanguage switch { "ru" => "Закрыть", "es" => "Cerrar", _ => "Close" };
+        Invalidate();
         _languageTabButton.Text = T("Appearance");
         _downpatchTabButton.Text = T("GameFiles");
         _infoTabButton.Text = T("Info");

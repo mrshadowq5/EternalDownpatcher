@@ -73,7 +73,7 @@ public sealed partial class MainForm : Form
         _downpatchFolderTextBox.TextChanged += (_, _) => UpdateRequiredFieldsStatus();
         _selectDownpatchFolderButton.SetBounds(674, 176, 34, 26);
         _selectDownpatchFolderButton.Click += SelectDownpatchFolderButton_Click;
-        _startButton.SetBounds(12, 216, 112, 34);
+        _startButton.SetBounds(12, 216, 104, 34);
         _startButton.Text = "Downpatch";
         _startButton.Font = new Font(Font, FontStyle.Bold);
         _startButton.Click += StartButton_Click;
@@ -137,6 +137,17 @@ public sealed partial class MainForm : Form
         foreach (var button in Controls.OfType<Button>().Where(IsToolbarIcon))
             button.Paint += PaintToolbarIcon;
         _validateFilesCheckBox.Paint += PaintModeCheckBox;
+        if (UsesThemedCaption)
+        {
+            foreach (Control control in Controls) control.Top += CaptionHeight;
+            _minimizeButton.SetBounds(ClientSize.Width - 92, 0, 46, CaptionHeight);
+            _closeButton.SetBounds(ClientSize.Width - 46, 0, 46, CaptionHeight);
+            _minimizeButton.Anchor = _closeButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _minimizeButton.TabStop = _closeButton.TabStop = false;
+            _minimizeButton.Click += (_, _) => WindowState = FormWindowState.Minimized;
+            _closeButton.Click += (_, _) => Close();
+            Controls.AddRange([_minimizeButton, _closeButton]);
+        }
     }
 
     private static void SetFieldLabel(Label label, string text, int left, int width)
@@ -207,6 +218,8 @@ public sealed partial class MainForm : Form
     private void ApplyLanguage()
     {
         string language = string.IsNullOrWhiteSpace(_userSettings.Language) ? "en" : _userSettings.Language;
+        _minimizeButton.AccessibleName = language switch { "ru" => "Свернуть", "es" => "Minimizar", _ => "Minimize" };
+        _closeButton.AccessibleName = language switch { "ru" => "Закрыть", "es" => "Cerrar", _ => "Close" };
         _selectGameFolderButton.Text = T(language, "SelectGameFolder");
         _versionLabel.Text = T(language, "GameVersion");
         _loginLabel.Text = T(language, "SteamUsername");
