@@ -124,6 +124,11 @@ public sealed partial class MainForm : Form
         WriteLog(LF("WorkingFolderLog", GetAppWorkingFolder()));
         WriteLog(LF("DefaultPatchFolderLog", GetDefaultPatchFilesFolder()));
         _appUpdateTimer.Tick += InstallPendingAppUpdate;
+        _appCheckCooldown.Tick += (_, _) =>
+        {
+            _appCheckCooldown.Stop();
+            RefreshAppUpdateButton();
+        };
         _depotUpdateTimer.Tick += ShowPendingDepotDownloaderUpdate;
         ResumeLayout(performLayout: true);
         Shown += MainForm_Shown;
@@ -166,6 +171,7 @@ public sealed partial class MainForm : Form
             CancelDepotDownloaderUpdateCheck();
             _appUpdateCheck?.Cancel();
             _appUpdateTimer.Dispose();
+            _appCheckCooldown.Dispose();
             _depotUpdateTimer.Dispose();
             if (_infoPanel != null) DetachSeason(_infoPanel);
             _dateTimer.Dispose();

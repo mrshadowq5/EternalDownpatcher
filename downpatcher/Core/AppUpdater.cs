@@ -1,13 +1,16 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Globalization;
-using System.Net;
+using System.Text.RegularExpressions;
 
 namespace EternalDownpatcher.WinForms;
+
+#region Release discovery, installation and retries
 
 internal sealed record AppRelease(string Version, Uri Download, string Sha256, string Notes);
 
@@ -39,8 +42,7 @@ internal static class AppUpdater
         if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean()) return null;
         string tag = release.GetProperty("tag_name").GetString() ?? "";
         string number = tag.TrimStart('v', 'V');
-        if (!Version.TryParse(number, out var next) || !Version.TryParse(installed.Split('+')[0], out var current)
-            || Normalized(next) <= Normalized(current)) return null;
+        if (!IsNewerStable(number, installed)) return null;
         string name = $"DEDownpatcher{number}-win-x64.zip";
         string url = $"https://github.com/{Repo}/releases/download/{tag}/{name}";
         foreach (JsonElement asset in release.GetProperty("assets").EnumerateArray())
@@ -53,6 +55,22 @@ internal static class AppUpdater
             return new(number, new Uri(url), digest[7..], release.GetProperty("body").GetString() ?? "");
         }
         return null;
+    }
+
+    private static FileVersionInfo ReadVersionInfo(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (full.Length >= 260 && !full.StartsWith(@"\\?\", StringComparison.Ordinal))
+            full = full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+        return FileVersionInfo.GetVersionInfo(full);
+    }
+
+    internal static bool IsNewerStable(string number, string installed)
+    {
+        string[] current = installed.Split('+')[0].Split('-', 2);
+        if (!Version.TryParse(number, out var next) || !Version.TryParse(current[0], out var previous)) return false;
+        int order = Normalized(next).CompareTo(Normalized(previous));
+        return order > 0 || (order == 0 && current.Length == 2);
     }
 
     private static Version Normalized(Version v) => new(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
@@ -101,7 +119,7 @@ internal static class AppUpdater
             foreach (string name in RuntimeFiles.Append("data/versions.json"))
                 if (!File.Exists(PathSafety.Resolve(payload, name))) throw new InvalidDataException($"Missing update file: {name}");
             foreach (string name in RuntimeFiles.Take(2))
-                if (FileVersionInfo.GetVersionInfo(Path.Combine(payload, name)).ProductVersion?.Split('+')[0] != release.Version)
+                if (ReadVersionInfo(Path.Combine(payload, name)).ProductVersion?.Split('+')[0] != release.Version)
                     throw new InvalidDataException("The package version does not match the release.");
             var runner = Directory.CreateDirectory(Path.Combine(stage, "runner"));
             foreach (string name in RuntimeFiles)
@@ -185,16 +203,15 @@ internal static class AppUpdater
             }
             else
             {
-                var incoming = FileVersionInfo.GetVersionInfo(Path.Combine(stage.FullName, "payload", RuntimeFiles[1]));
-                var existing = FileVersionInfo.GetVersionInfo(Path.Combine(install.FullName, RuntimeFiles[1]));
-                if (Version.Parse(incoming.FileVersion!) > Version.Parse(existing.FileVersion!))
+                var incoming = ReadVersionInfo(Path.Combine(stage.FullName, "payload", RuntimeFiles[1]));
+                var existing = ReadVersionInfo(Path.Combine(install.FullName, RuntimeFiles[1]));
+                if (IsNewerStable(incoming.ProductVersion!.Split('+')[0], existing.ProductVersion!))
                 {
                     try { Install(install.FullName, stage.FullName); }
                     catch (Exception error) when (!File.Exists(Path.Combine(stage.FullName, Journal)))
                     {
                         string language = UserSettingsStore.Load().Language;
-                        MessageBox.Show(string.Format(MainForm.T(language, "AppUpdateFailed"), error.Message),
-                            MainForm.T(language, "AppUpdateTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        Dialogs.ShowUpdateError(language, error.Message);
                     }
                 }
             }
@@ -379,9 +396,15 @@ internal sealed class AppUpdateRetry(string cacheFolder)
     }
 }
 
+
+#endregion
+
+#region Update button
+
 public sealed partial class MainForm
 {
     private readonly System.Windows.Forms.Timer _appUpdateTimer = new() { Interval = 500 };
+    private readonly System.Windows.Forms.Timer _appCheckCooldown = new() { Interval = 5000 };
     private readonly Button _appUpdateButton = new();
     private readonly bool _appUpdateSupported = AppUpdater.SupportsAutomaticUpdate(AppContext.BaseDirectory);
     private readonly Func<HttpClient> _createAppUpdateClient;
@@ -393,51 +416,60 @@ public sealed partial class MainForm
 
     private void RefreshAppUpdateButton()
     {
-        _appUpdateButton.Enabled = _appUpdateSupported && !_isRunning && !_appInstallRequested && !_appUpdatePromptOpen;
-        SetButtonHint(_appUpdateButton, _availableAppRelease is { } release
-            ? LF("AppUpdateInstallHint", release.Version)
-            : L("AppUpdateCheckHint"));
+        var release = _availableAppRelease;
+        _appUpdateButton.Visible = _appUpdateSupported;
+        _appUpdateButton.Enabled = _appUpdateSupported && _appUpdateCheck is null && (release is not null || !_appCheckCooldown.Enabled)
+            && !_isRunning && !_appInstallRequested && !_appUpdatePromptOpen;
+        string hint = release is not null ? LF("AppUpdateInstallHint", release.Version)
+            : _appUpdateCheck is not null ? L("AppUpdateChecking")
+            : _appCheckCooldown.Enabled ? L("AppUpdateCooldown")
+            : L("AppUpdateCheckHint");
+        SetButtonHint(_appUpdateButton, hint);
         ApplyThemeToControl(_appUpdateButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
     }
 
     private async void AppUpdateButton_Click(object? sender, EventArgs e)
     {
         if (!_appUpdateButton.Enabled) return;
-        _appInstallRequested = true;
-        RefreshAppUpdateButton();
-        if (_availableAppRelease is not null)
+        if (_availableAppRelease is null)
         {
-            _appUpdateTimer.Start();
-            InstallPendingAppUpdate(sender, e);
+            await CheckAppUpdateAsync(manual: true);
             return;
         }
-        WriteLog(L("AppUpdateChecking"));
-        await CheckAppUpdateAsync();
+        _appInstallRequested = true;
+        RefreshAppUpdateButton();
+        _appUpdateTimer.Start();
+        InstallPendingAppUpdate(sender, e);
     }
 
-    private async Task CheckAppUpdateAsync()
+    private async Task CheckAppUpdateAsync(bool manual = false)
     {
-        if (!_appUpdateSupported || _appUpdateCheck is not null) return;
+        if (!_appUpdateSupported || _appUpdateCheck is not null || _appCheckCooldown.Enabled) return;
         using var cancellation = new CancellationTokenSource();
         _appUpdateCheck = cancellation;
+        _appCheckCooldown.Start();
+        RefreshAppUpdateButton();
+        if (manual) WriteLog(L("AppUpdateChecking"));
         try
         {
             using var client = _createAppUpdateClient();
-            bool rateLimited = false;
+            bool limited = false;
             var release = await _appUpdateRetry.CheckAsync(token => AppUpdater.CheckAsync(client, AppVersion, token),
                 (until, willRetry) =>
                 {
-                    rateLimited = !willRetry;
+                    limited = !willRetry;
                     WriteLog(LF(willRetry ? "AppUpdateRateLimited" : "AppUpdateRateLimitedAgain", until.ToLocalTime()));
-                }, cancellation.Token);
+                },
+                cancellation.Token);
             if (cancellation.IsCancellationRequested || IsDisposed || Disposing) return;
             _availableAppRelease = release;
             if (release is not null)
-            {
                 WriteLog(LF("AppUpdateAvailable", release.Version));
-                if (_appInstallRequested) _appUpdateTimer.Start();
+            else
+            {
+                _appUpdateTimer.Stop();
+                if (manual && !limited) WriteLog(L("AppUpdateNone"));
             }
-            else if (_appInstallRequested && !rateLimited) WriteLog(L("AppUpdateCurrent"));
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or
             System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
@@ -462,17 +494,17 @@ public sealed partial class MainForm
         string? stage = null;
         try
         {
-            using var progress = new DepotDownloaderProgressForm(_userSettings.Language, _isDarkTheme, async (status, token) =>
+            var result = Dialogs.ShowProgress(this, _userSettings.Language, _isDarkTheme, async (status, token) =>
             {
                 using var client = _createAppUpdateClient();
                 stage = await AppUpdater.PrepareAsync(AppContext.BaseDirectory, release, client, status, token);
-            }, appUpdate: true);
-            var result = progress.ShowDialog(this);
-            if (result == DialogResult.Abort) throw progress.Error ?? new IOException();
+            }, out var error, appUpdate: true);
+            if (result == DialogResult.Abort) throw error ?? new IOException();
             if (result != DialogResult.OK || stage is null) return;
             AppUpdater.LaunchHelper(stage, recover: false);
             stage = null; // The helper now owns the staged files.
             _availableAppRelease = null;
+            RefreshAppUpdateButton();
             Close();
         }
         catch (Exception error) { ShowErrorKey("AppUpdateFailed", error.Message); }
@@ -485,3 +517,5 @@ public sealed partial class MainForm
         }
     }
 }
+
+#endregion

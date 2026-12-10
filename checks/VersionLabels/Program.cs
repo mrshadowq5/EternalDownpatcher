@@ -378,7 +378,8 @@ internal static class Checks
                 return Interlocked.Increment(ref queries) switch
                 {
                     1 => await pending.Task.WaitAsync(token),
-                    2 => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+                    2 => new HttpResponseMessage(HttpStatusCode.NotFound),
+                    3 => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
                     _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(release) }
                 };
             }
@@ -426,12 +427,13 @@ internal static class Checks
         Assert(form.Controls.Find("seasonalSnow", true).Length == 0, "Snow toggle is still on the main toolbar");
         Assert(title.Bottom <= Field<Label>(form, "_gameFolderStatusLabel").Top, "Window title overlaps the game row");
         Assert(title.PreferredSize.Width <= title.Width && title.PreferredSize.Height <= title.Height, "Window title is clipped");
-        Assert(button.Visible && button.Enabled && button.AccessibleName == MainForm.T("ru", "AppUpdateCheckHint") &&
-            !button.Bounds.IntersectsWith(Field<Button>(form, "_themeToggleButton").Bounds), "Inaccessible or overlapping update button");
+        Assert(button.Visible && button.Enabled &&
+            !button.Bounds.IntersectsWith(Field<Button>(form, "_themeToggleButton").Bounds), "Manual update check unavailable or overlaps theme");
         foreach (bool dark in new[] { true, false })
         {
             Call(form, "ApplyTheme", dark);
-            Assert(button.ForeColor == MainForm.GetThemePalette(dark).SuccessColor, "Update icon lost its green color");
+            Assert(button.ForeColor == MainForm.LerpColor(Color.FromArgb(112, 112, 112), MainForm.GetThemePalette(dark).FormBack, 0.10),
+                "Idle update icon must be dim gray");
             foreach (var icon in new[] { button, Field<Button>(form, "_themeToggleButton"), Field<Button>(form, "_settingsButton") })
                 CheckIconEdges(icon);
         }
@@ -439,19 +441,33 @@ internal static class Checks
         button.PerformClick();
         Assert(!button.Enabled && queries == 0, "Update started during a game operation");
         Call(form, "SetRunningState", false);
-        var startup = (Task)Call(form, "CheckAppUpdateAsync")!;
+        var startup = (Task)Call(form, "CheckAppUpdateAsync", false)!;
         button.PerformClick();
         button.PerformClick();
-        Assert(queries == 1 && !button.Enabled, "Clicking twice duplicated the startup request");
+        Assert(queries == 1 && button.Visible && !button.Enabled, "Duplicate or hidden update check");
         pending.SetResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-        Until(() => startup.IsCompleted && button.Enabled);
-        Assert(log.Text.Contains(MainForm.T("ru", "AppUpdateCurrent")), "No-update result was not reported");
-        button.PerformClick();
-        Until(() => button.Enabled);
-        Assert(log.Text.Contains("503"), "Failed update check did not report the error");
-        startup = (Task)Call(form, "CheckAppUpdateAsync")!;
         Until(() => startup.IsCompleted);
-        Assert(downloads == 0 && button.AccessibleName!.Contains("9.0") && !Field<System.Windows.Forms.Timer>(form, "_appUpdateTimer").Enabled,
+        var cooldown = Field<System.Windows.Forms.Timer>(form, "_appCheckCooldown");
+        Assert(button.Visible && !button.Enabled && cooldown.Enabled && cooldown.Interval == 5000, "Missing five-second cooldown");
+        button.PerformClick();
+        ((Task)Call(form, "CheckAppUpdateAsync", true)!).GetAwaiter().GetResult();
+        Assert(queries == 1, "Repeated check during cooldown sent a request");
+        Until(() => button.Enabled);
+        button.PerformClick();
+        Until(() => queries == 2 && button.Enabled);
+        Assert(log.Text.Contains(MainForm.T("ru", "AppUpdateNone")), "Missing manual check result");
+        button.PerformClick();
+        Until(() => queries == 3 && button.Enabled);
+        Assert(log.Text.Contains("503") && button.Visible, "Failed update check did not allow retry");
+        button.PerformClick();
+        Until(() => queries == 4 && button.Enabled);
+        foreach (bool dark in new[] { true, false })
+        {
+            Call(form, "ApplyTheme", dark);
+            Assert(button.ForeColor == MainForm.GetThemePalette(dark).SuccessColor, "Available update icon must be green");
+        }
+        Assert(downloads == 0 && cooldown.Enabled && button.Visible && button.Enabled && button.AccessibleName!.Contains("9.0") &&
+            !Field<System.Windows.Forms.Timer>(form, "_appUpdateTimer").Enabled,
             "Background discovery started installation or failed to offer the version");
         CheckIconEdges(button);
 
@@ -469,19 +485,21 @@ internal static class Checks
         cancel.Start();
         button.PerformClick();
         button.PerformClick();
-        Assert(downloads == 2 && queries == 3 && !sawConfirmation && button.Enabled,
+        Assert(downloads == 2 && queries == 4 && !sawConfirmation && button.Enabled,
             "One click must open download progress directly and allow retry after cancellation");
         using var fresh = OpenForm();
         owner = fresh;
         var freshButton = Field<Button>(fresh, "_appUpdateButton");
-        freshButton.PerformClick();
         Call(fresh, "SetRunningState", true);
-        Until(() => Field<System.Windows.Forms.Timer>(fresh, "_appUpdateTimer").Enabled);
-        Call(fresh, "InstallPendingAppUpdate", null, EventArgs.Empty);
-        Assert(downloads == 2 && !freshButton.Enabled, "Installing while the game job was active");
+        startup = (Task)Call(fresh, "CheckAppUpdateAsync", false)!;
+        Until(() => startup.IsCompleted);
+        freshButton.PerformClick();
+        Assert(downloads == 2 && freshButton.Visible && !freshButton.Enabled, "Installing while the game job was active");
         Call(fresh, "SetRunningState", false);
-        Until(() => downloads == 3 && freshButton.Enabled);
-        Assert(queries == 4 && !sawConfirmation, "A fresh click failed to check and install in one action");
+        Assert(freshButton.Visible && freshButton.Enabled, "Detected update is unavailable after the game job ends");
+        freshButton.PerformClick();
+        Assert(downloads == 3 && queries == 5 && freshButton.Enabled && !sawConfirmation,
+            "Clicking the newly enabled button did not open the download");
     }
 
     private static async Task CheckDriveReuseAsync(string scratch)
