@@ -138,6 +138,7 @@ internal static class Checks
         CheckActionAndSeason();
         CheckAccountPreference(scratch);
         CheckGameFilePreferences(scratch);
+        CheckSettingsPageLayout();
         CheckLibraryDiscovery(scratch);
         CheckUpdateDialog();
         CheckLateAppUpdateCancellation();
@@ -252,6 +253,46 @@ internal static class Checks
         }
         if (!task.IsCompleted) throw new TimeoutException("The asynchronous UI operation did not finish");
         task.GetAwaiter().GetResult();
+    }
+
+    private static void CheckSettingsPageLayout()
+    {
+        foreach (bool dark in new[] { false, true })
+        {
+            using var dialog = new SettingsForm(new UserSettings { DarkMode = dark });
+            dialog.ShowInTaskbar = false;
+            dialog.Show();
+            var reuse = Field<CheckBox>(dialog, "_reuseGameFiles");
+            var scan = Field<CheckBox>(dialog, "_searchAllLocalDrives");
+            var drives = Field<CheckedListBox>(dialog, "_excludedDrivesList");
+            var page = reuse.Parent!;
+            var firstLabel = page.Controls[0];
+            Assert(!drives.Visible && scan.Enabled, "Drive exclusions are visible before enabling drive search");
+            scan.Checked = true;
+            Assert(drives.Visible && drives.Height >= drives.ItemHeight, "Enabled drive search has no usable drive list");
+            reuse.Checked = false;
+            Assert(!drives.Visible && !scan.Enabled && scan.Checked, "Disabling reuse lost drive choices");
+
+            for (int language = 0; language < 3; language++)
+            {
+                Call(dialog, "ShowInfoPage");
+                Call(dialog, "ShowLanguagePage");
+                var combo = Field<ComboBox>(dialog, "_languageComboBox");
+                var host = combo.Parent;
+                combo.Focus();
+                combo.SelectedIndex = language;
+                Assert(combo.Focused && combo.Parent == host, "Changing language rebuilt the focused control");
+                Call(dialog, "ShowDownpatchPage");
+                Assert(reuse.Parent == page && page.Controls[0] == firstLabel && page.Visible,
+                    "Switching tabs rebuilt the game settings page");
+                Assert(firstLabel.Text == MainForm.T(dialog.SelectedLanguage, "GameFiles"),
+                    "A hidden page kept labels in the old language");
+                Assert(!reuse.Checked && scan.Checked && !drives.Visible, "Switching pages reset unconfirmed choices");
+                var ok = Field<Button>(dialog, "_okButton");
+                Assert(dialog.ClientRectangle.Contains(dialog.RectangleToClient(ok.RectangleToScreen(ok.ClientRectangle))),
+                    "Footer action is clipped");
+            }
+        }
     }
 
     private static void CheckGameFilePreferences(string scratch)

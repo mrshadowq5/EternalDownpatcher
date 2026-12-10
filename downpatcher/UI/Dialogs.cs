@@ -265,7 +265,30 @@ public sealed class SettingsForm : Form
         _excludedDrivesList.CheckedItems.Cast<string>().ToArray();
 
     private readonly Panel _contentPanel = new ContentPanel();
-    private readonly TableLayoutPanel _rows = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, ColumnCount = 1 };
+    private sealed class SettingsPage : TableLayoutPanel
+    {
+        internal SettingsPage()
+        {
+            DoubleBuffered = true;
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            Dock = DockStyle.Top;
+            ColumnCount = 1;
+            ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            Visible = false;
+        }
+
+        internal void AddRow(Control control, int gap = 0, int indent = 0)
+        {
+            control.Margin = new Padding(LogicalToDeviceUnits(indent), 0, 0, LogicalToDeviceUnits(gap));
+            if (control is CheckBox) control.Height = LogicalToDeviceUnits(23);
+            Controls.Add(control, 0, Controls.Count);
+        }
+    }
+
+    private readonly SettingsPage _gamePage = new(), _appearancePage = new(), _infoPage = new();
+    private readonly Label _versionLabel = new();
+    private readonly Dictionary<Control, string> _localized = new();
     private readonly Control[] _pageInputs;
     private readonly MainForm? _seasonOwner;
     private readonly CheckBox _rememberAccountCheckBox = new();
@@ -287,7 +310,7 @@ public sealed class SettingsForm : Form
 
     private readonly bool _darkMode;
     private readonly Font _headingFont;
-    private string _currentPage = "downpatch";
+    private string _currentPage = "";
 
     private Color _back;
     private Color _panel;
@@ -304,8 +327,9 @@ public sealed class SettingsForm : Form
 
     internal SettingsForm(UserSettings settings, MainForm? seasonOwner)
     {
+        DoubleBuffered = true;
         _pageInputs = [_languageComboBox, _createBackupCheckBox, _reuseGameFiles, _searchAllLocalDrives,
-    _rememberGameFolder, _rememberAccountCheckBox, _festiveSnow, _excludedDrivesList];
+            _rememberGameFolder, _rememberAccountCheckBox, _festiveSnow, _excludedDrivesList];
         _seasonOwner = seasonOwner;
         _darkMode = settings.DarkMode;
         _festiveSnow.Checked = settings.ShowSeasonalSnow;
@@ -323,27 +347,9 @@ public sealed class SettingsForm : Form
         _reuseGameFiles.Checked = settings.ReuseGameFiles;
         _rememberGameFolder.Checked = settings.RememberGameFolder;
         _searchAllLocalDrives.Checked = settings.SearchAllLocalDrives;
-        var excluded = (settings.ExcludedDrives ?? [])
-    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        void UpdateDriveList()
-        {
-            _excludedDrivesList.Enabled =
-                _reuseGameFiles.Checked && _searchAllLocalDrives.Checked;
-        }
-
-        _reuseGameFiles.CheckedChanged += (_, _) => UpdateDriveList();
-        _searchAllLocalDrives.CheckedChanged += (_, _) => UpdateDriveList();
-
-        UpdateDriveList();
-
-        foreach (string drive in DownloadedPayload.LocalDriveRoots()
-            .Concat(excluded)
-            .Distinct(StringComparer.OrdinalIgnoreCase))
-        {
+        var excluded = (settings.ExcludedDrives ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string drive in DownloadedPayload.LocalDriveRoots().Concat(excluded).Distinct(StringComparer.OrdinalIgnoreCase))
             _excludedDrivesList.Items.Add(drive, excluded.Contains(drive));
-        }
-        _searchAllLocalDrives.Enabled = _reuseGameFiles.Checked;
-        _reuseGameFiles.CheckedChanged += (_, _) => _searchAllLocalDrives.Enabled = _reuseGameFiles.Checked;
         SelectedLanguage = string.IsNullOrWhiteSpace(settings.Language)
             ? "en"
             : settings.Language;
@@ -361,6 +367,9 @@ public sealed class SettingsForm : Form
         SetColors();
         InitializeSocialIcons();
         BuildInterface();
+        BuildGamePage();
+        BuildAppearancePage();
+        BuildInfoPage();
         ApplyLanguage();
         ShowDownpatchPage();
 
@@ -392,10 +401,10 @@ public sealed class SettingsForm : Form
         FlowLayoutPanel topPanel = new()
         {
             Dock = DockStyle.Top,
-            Height = 35,
+            Height = 38,
             BackColor = _back,
             WrapContents = false,
-            Padding = new Padding(10, 5, 10, 0)
+            Padding = new Padding(12, 6, 12, 0)
         };
 
         _languageTabButton.Click += (_, _) => ShowLanguagePage();
@@ -467,20 +476,12 @@ public sealed class SettingsForm : Form
         _contentPanel.Dock = DockStyle.Fill;
         _contentPanel.AutoScroll = true;
         _contentPanel.BackColor = _panel;
-        _contentPanel.Padding = new Padding(14, 9, 14, 6);
-        _rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        _contentPanel.Controls.Add(_rows);
+        _contentPanel.Padding = new Padding(16, 12, 16, 8);
+        _contentPanel.Controls.AddRange([_gamePage, _appearancePage, _infoPage]);
 
         Controls.Add(_contentPanel);
         Controls.Add(bottomPanel);
         Controls.Add(topPanel);
-    }
-
-    private void AddRow(Control control, int gap = 0, int indent = 0)
-    {
-        control.Margin = new Padding(LogicalToDeviceUnits(indent), 0, 0, LogicalToDeviceUnits(gap));
-        if (control is CheckBox) control.Height = LogicalToDeviceUnits(24);
-        _rows.Controls.Add(control, 0, _rows.Controls.Count);
     }
 
     private Label PageLabel(string text, bool heading = false)
@@ -490,19 +491,39 @@ public sealed class SettingsForm : Form
         return label;
     }
 
-    private void SelectPage(string page)
+    private Label LocalizedLabel(string key, bool heading = false)
     {
-        _currentPage = page;
-        ClearContentPage();
-        StyleButton(_languageTabButton, page == "language");
-        StyleButton(_downpatchTabButton, page == "downpatch");
-        StyleButton(_infoTabButton, page == "info");
+        var label = PageLabel(T(key), heading);
+        _localized.Add(label, key);
+        return label;
     }
 
-    private void ShowLanguagePage()
+    private void SelectPage(string name, SettingsPage page)
     {
-        SelectPage("language");
+        if (_currentPage == name) return;
+        _contentPanel.SuspendLayout();
+        try
+        {
+            if (_currentPage == "info") _seasonOwner?.DetachSeason(_contentPanel);
+            _currentPage = name;
+            _contentPanel.AutoScrollPosition = Point.Empty;
+            _gamePage.Visible = page == _gamePage;
+            _appearancePage.Visible = page == _appearancePage;
+            _infoPage.Visible = page == _infoPage;
+            StyleButton(_downpatchTabButton, page == _gamePage);
+            StyleButton(_languageTabButton, page == _appearancePage);
+            StyleButton(_infoTabButton, page == _infoPage);
+        }
+        finally { _contentPanel.ResumeLayout(true); }
+        if (page == _infoPage) _seasonOwner?.AttachSeason(_contentPanel, _versionLabel, SelectedLanguage);
+    }
 
+    private void ShowDownpatchPage() => SelectPage("downpatch", _gamePage);
+    private void ShowLanguagePage() => SelectPage("language", _appearancePage);
+    private void ShowInfoPage() => SelectPage("info", _infoPage);
+
+    private void BuildAppearancePage()
+    {
         _languageComboBox.Width = LogicalToDeviceUnits(175);
         _languageComboBox.Anchor = AnchorStyles.Left;
         _languageComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -523,19 +544,16 @@ public sealed class SettingsForm : Form
             _languageComboBox.SelectedIndexChanged += LanguageComboBox_SelectedIndexChanged;
         }
 
-        AddRow(PageLabel(T("ApplicationLanguage"), heading: true), gap: 3);
-        AddRow(_languageComboBox, gap: 8);
-        _festiveSnow.AccessibleName = T("SeasonalSnow");
-        _festiveSnow.AccessibleDescription = T("FestiveSnowDescription");
+        _appearancePage.AddRow(LocalizedLabel("ApplicationLanguage", heading: true), gap: 5);
+        _appearancePage.AddRow(_languageComboBox, gap: 8);
         UpdateSnowOption();
     }
 
     private void UpdateSnowOption()
     {
-        if (_currentPage != "language") return;
         bool inSeason = _seasonOwner?.IsFestive ?? MainForm.IsFestiveDate(DateTime.Today);
-        if (!inSeason) _rows.Controls.Remove(_festiveSnow);
-        else if (_festiveSnow.Parent is null) AddRow(_festiveSnow);
+        if (!inSeason) _appearancePage.Controls.Remove(_festiveSnow);
+        else if (_festiveSnow.Parent is null) _appearancePage.AddRow(_festiveSnow);
     }
 
     private void PaintFestiveSnowflake(object? sender, PaintEventArgs e)
@@ -558,66 +576,76 @@ public sealed class SettingsForm : Form
         g.Restore(state);
     }
 
-    private void ShowDownpatchPage()
+    private void BuildGamePage()
     {
-        SelectPage("downpatch");
+        _localized.Add(_createBackupCheckBox, "BackupGameFiles");
+        _localized.Add(_reuseGameFiles, "ReuseGameFiles");
+        _localized.Add(_searchAllLocalDrives, "SearchAllLocalDrives");
+        _localized.Add(_rememberGameFolder, "RememberGameFolder");
+        _localized.Add(_rememberAccountCheckBox, "RememberAccount");
 
-        _createBackupCheckBox.Text = T("BackupGameFiles");
-        _rememberAccountCheckBox.Text = T("RememberAccount");
-        AddRow(PageLabel(T("GameFiles"), heading: true), gap: 3);
-        AddRow(_createBackupCheckBox);
-        AddOptionNote(_createBackupCheckBox, T("BackupSettingsNote"));
-        _reuseGameFiles.Text = T("ReuseGameFiles");
-        AddRow(_reuseGameFiles);
-        AddOptionNote(_reuseGameFiles, T("ReuseNote"));
-        _searchAllLocalDrives.Text = T("SearchAllLocalDrives");
-        AddRow(_searchAllLocalDrives, indent: 20);
+        _gamePage.AddRow(LocalizedLabel("GameFiles", heading: true), gap: 4);
+        _gamePage.AddRow(_createBackupCheckBox);
+        AddOptionNote(_createBackupCheckBox, "BackupSettingsNote");
+        _gamePage.AddRow(_reuseGameFiles);
+        AddOptionNote(_reuseGameFiles, "ReuseNote");
+        _gamePage.AddRow(_searchAllLocalDrives, indent: 20);
+        var drivesLabel = LocalizedLabel("ExcludedDrives");
+        drivesLabel.ForeColor = MainForm.GetThemePalette(_darkMode).MutedTextColor;
+        _gamePage.AddRow(drivesLabel, gap: 3, indent: 40);
+        _excludedDrivesList.Height = Math.Clamp(_excludedDrivesList.Items.Count, 1, 4)
+            * _excludedDrivesList.ItemHeight + 2 * SystemInformation.BorderSize.Height + 2;
+        _gamePage.AddRow(_excludedDrivesList, gap: 7, indent: 40);
+        _gamePage.AddRow(_rememberGameFolder);
+        _gamePage.AddRow(_rememberAccountCheckBox);
 
-        AddRow(PageLabel(T("ExcludedDrives")), gap: 3, indent: 40);
-        AddRow(_excludedDrivesList, gap: 5, indent: 40);
-
-        _rememberGameFolder.Text = T("RememberGameFolder");
-        AddRow(_rememberGameFolder);
-        AddRow(_rememberAccountCheckBox);
+        void UpdateDriveOptions(object? sender, EventArgs e)
+        {
+            _gamePage.SuspendLayout();
+            _searchAllLocalDrives.Enabled = _reuseGameFiles.Checked;
+            bool showDrives = _reuseGameFiles.Checked && _searchAllLocalDrives.Checked;
+            drivesLabel.Visible = showDrives;
+            _excludedDrivesList.Visible = showDrives;
+            _excludedDrivesList.Enabled = showDrives;
+            _gamePage.ResumeLayout(true);
+        }
+        _reuseGameFiles.CheckedChanged += UpdateDriveOptions;
+        _searchAllLocalDrives.CheckedChanged += UpdateDriveOptions;
+        UpdateDriveOptions(null, EventArgs.Empty);
     }
 
-    private void AddOptionNote(CheckBox option, string text)
+    private void AddOptionNote(CheckBox option, string key)
     {
-        var note = PageLabel(text);
+        var note = LocalizedLabel(key);
         note.ForeColor = MainForm.GetThemePalette(_darkMode).MutedTextColor;
         note.Visible = option.Checked;
         void ToggleNote(object? sender, EventArgs e) => note.Visible = option.Checked;
         option.CheckedChanged += ToggleNote;
         note.Disposed += (_, _) => option.CheckedChanged -= ToggleNote;
-        AddRow(note, gap: 4, indent: 20);
+        _gamePage.AddRow(note, gap: 4, indent: 20);
     }
 
-    private void ShowInfoPage()
+    private void BuildInfoPage()
     {
-        SelectPage("info");
-
-        var versionLabel = PageLabel($"EternalDownpatcher {MainForm.AppVersion}", heading: true);
-        AddRow(versionLabel, gap: 4);
-
-        Control githubLink = CreateSocialLink(
-            Random.Shared.Next(1000) < 8
-            ? "claim your 3000 robux here"
-            : "GitHub",
+        _versionLabel.AutoSize = true;
+        _versionLabel.Font = _headingFont;
+        _versionLabel.Text = $"EternalDownpatcher {MainForm.AppVersion}";
+        _infoPage.AddRow(_versionLabel, gap: 6);
+        Control githubLink = CreateSocialLink("GitHub",
             "https://github.com/mrshadowq5/EternalDownpatcher",
             _githubLogo);
-        AddRow(githubLink, gap: 4);
-        AddRow(PageLabel(T("HelpText")), gap: 4);
+        _infoPage.AddRow(githubLink, gap: 4);
+        _infoPage.AddRow(LocalizedLabel("HelpText"), gap: 6);
 
         Control mdsr = CreateSocialLink(
             "MDSR Discord",
             "https://discord.gg/dtDa9VZ",
             _discordLogo);
-        AddRow(mdsr, gap: 3);
+        _infoPage.AddRow(mdsr, gap: 3);
         // Keep the seasonal tree's corner free when the contact text wraps.
-        var contact = PageLabel(T("Contact"));
+        var contact = LocalizedLabel("Contact");
         contact.MaximumSize = new Size(LogicalToDeviceUnits(305), 0);
-        AddRow(contact);
-        _seasonOwner?.AttachSeason(_contentPanel, versionLabel, SelectedLanguage);
+        _infoPage.AddRow(contact);
     }
 
     private void LanguageComboBox_SelectedIndexChanged(object? sender, EventArgs e)
@@ -629,23 +657,13 @@ public sealed class SettingsForm : Form
 
         SelectedLanguage = item.Code;
         ApplyLanguage();
-
-        if (_currentPage == "language")
-        {
-            ShowLanguagePage();
-        }
-        else if (_currentPage == "downpatch")
-        {
-            ShowDownpatchPage();
-        }
-        else
-        {
-            ShowInfoPage();
-        }
     }
 
     private void ApplyLanguage()
     {
+        foreach (var (control, key) in _localized) control.Text = T(key);
+        _festiveSnow.AccessibleName = T("SeasonalSnow");
+        _festiveSnow.AccessibleDescription = T("FestiveSnowDescription");
         Text = T("Settings");
         _languageTabButton.Text = T("Appearance");
         _downpatchTabButton.Text = T("GameFiles");
@@ -741,18 +759,6 @@ public sealed class SettingsForm : Form
         link.LinkClicked += (_, _) => OpenLink();
         row.Controls.Add(link);
         return row;
-    }
-
-    private void ClearContentPage()
-    {
-        _seasonOwner?.DetachSeason(_contentPanel);
-        while (_rows.Controls.Count > 0)
-        {
-            Control control = _rows.Controls[0];
-            _rows.Controls.Remove(control);
-            // Reuse the input controls so switching pages keeps the current choices
-            if (!_pageInputs.Contains(control)) control.Dispose();
-        }
     }
 
     protected override void Dispose(bool disposing)
