@@ -307,7 +307,7 @@ public sealed class SettingsForm : Form
 
         internal PageBlend()
         {
-            DoubleBuffered = true;
+            SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
             TabStop = false;
             Visible = false;
         }
@@ -320,11 +320,24 @@ public sealed class SettingsForm : Form
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (Previous == null || Current == null) return;
+            if (Previous == null) return;
             e.Graphics.DrawImageUnscaled(Previous, Point.Empty);
+            if (Current == null || Progress <= 0) return;
             using var attributes = new ImageAttributes();
             attributes.SetColorMatrix(new ColorMatrix { Matrix33 = Progress });
             e.Graphics.DrawImage(Current, ClientRectangle, 0, 0, Current.Width, Current.Height, GraphicsUnit.Pixel, attributes);
+        }
+
+        internal void Hold(Bitmap frame)
+        {
+            Previous?.Dispose();
+            Current?.Dispose();
+            Previous = frame;
+            Current = null;
+            Progress = 0;
+            BringToFront();
+            Visible = true;
+            Refresh();
         }
 
         internal void Clear()
@@ -434,10 +447,17 @@ public sealed class SettingsForm : Form
         if (_windowMotionStarted == 0 && !_pageBlend.Visible) _motionTimer.Stop();
     }
 
-    private Bitmap CapturePage()
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint PrintSettingsControl(nint window, uint message, nint dc, nint flags);
+
+    private static Bitmap CapturePage(Control surface)
     {
-        var frame = new Bitmap(_contentPanel.Width, _contentPanel.Height);
-        _contentPanel.DrawToBitmap(frame, new Rectangle(Point.Empty, frame.Size));
+        var frame = new Bitmap(surface.Width, surface.Height);
+        using var graphics = Graphics.FromImage(frame);
+        nint dc = graphics.GetHdc();
+        // WM_PRINT with PRF_CHECKVISIBLE: hidden tabs and conditional rows must not enter the frame.
+        try { PrintSettingsControl(surface.Handle, 0x0317, dc, 0x1F); }
+        finally { graphics.ReleaseHdc(dc); }
         return frame;
     }
 
@@ -712,8 +732,12 @@ public sealed class SettingsForm : Form
     {
         if (_currentPage == name) return;
         bool animate = Visible && IsHandleCreated && AnimateSettings && _contentPanel.Width > 0 && _contentPanel.Height > 0;
-        Bitmap? previous = animate ? CapturePage() : null;
-        _pageBlend.Clear();
+        if (animate)
+        {
+            _pageBlend.Bounds = _contentPanel.Bounds;
+            _pageBlend.Hold(CapturePage(_pageBlend.Visible ? _pageBlend : _contentPanel));
+        }
+        else _pageBlend.Clear();
         _contentPanel.SuspendLayout();
         try
         {
@@ -729,14 +753,9 @@ public sealed class SettingsForm : Form
         }
         finally { _contentPanel.ResumeLayout(true); }
         if (page == _infoPage) _seasonOwner?.AttachSeason(_contentPanel, _versionLabel, SelectedLanguage);
-        if (previous != null)
+        if (animate)
         {
-            _pageBlend.Previous = previous;
-            _pageBlend.Current = CapturePage();
-            _pageBlend.Bounds = _contentPanel.Bounds;
-            _pageBlend.Progress = 0;
-            _pageBlend.BringToFront();
-            _pageBlend.Visible = true;
+            _pageBlend.Current = CapturePage(_contentPanel);
             _pageStarted = Stopwatch.GetTimestamp();
             _motionTimer.Start();
         }

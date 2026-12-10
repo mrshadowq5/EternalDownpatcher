@@ -1335,7 +1335,8 @@ internal sealed class VersionComboBox : ComboBox
     internal Color EdgeColor;
     internal Color FocusColor;
 
-    internal VersionComboBox() => SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+    internal VersionComboBox() => SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+        ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ComboBoxInfo

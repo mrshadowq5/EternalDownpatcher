@@ -215,7 +215,6 @@ public sealed partial class MainForm : Form
         _userSettings.SteamAccountName = settingsForm.RememberSteamAccount ? _steamUsernameTextBox.Text.Trim() : "";
         if (!_saveSettings(_userSettings))
             Dialogs.ShowSettingsSaveWarning(this, L("SettingsSaveFailed"));
-        RefreshDownpatchVersions();
         ApplyLanguage();
     }
 
