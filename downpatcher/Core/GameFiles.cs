@@ -535,7 +535,8 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
         Action<int, int, string>? progress, Dictionary<string, PatchBackup.FileStamp>? stamps = null, Action<string>? log = null)
     {
         token.ThrowIfCancellationRequested();
-        byte[] buffer = stamps is null ? [] : new byte[256 * 1024];
+        var transfer = log is null ? null : new TransferProgress("Verify downloaded files", expectedFiles.Sum(file => file.Size), log);
+        byte[] buffer = stamps is null && transfer is null ? [] : new byte[256 * 1024];
         var files = expectedFiles.Select(file => (File: file, FullPath: PathSafety.Resolve(folder, file.Path))).ToArray();
         for (int index = 0; index < files.Length; index++)
         {
@@ -549,7 +550,7 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
                 throw new InvalidDataException($"Downloaded file size does not match the target manifest: {file.Path}");
             string sha1;
             using var backupHash = stamps is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            if (backupHash is null)
+            if (backupHash is null && transfer is null)
                 sha1 = Convert.ToHexString(await SHA1.HashDataAsync(input, token).ConfigureAwait(false));
             else
             {
@@ -559,6 +560,7 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
                 {
                     manifestHash.AppendData(buffer, 0, read);
                     backupHash?.AppendData(buffer, 0, read);
+                    transfer?.Add(read);
                 }
                 sha1 = Convert.ToHexString(manifestHash.GetHashAndReset());
             }
@@ -567,6 +569,7 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
             if (backupHash is not null) stamps![path] = new(file.Size, Convert.ToHexString(backupHash.GetHashAndReset()));
         }
         token.ThrowIfCancellationRequested();
+        transfer?.Finish();
     }
 }
 
@@ -576,6 +579,25 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
 
 
 #region Backup apply and restore
+
+internal sealed class TransferProgress(string stage, long total, Action<string>? log)
+{
+    private readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+    private long bytes;
+    private long nextReport;
+
+    internal void Add(int count)
+    {
+        bytes += count;
+        if (log is null || clock.ElapsedMilliseconds < nextReport) return;
+        Report();
+        nextReport = clock.ElapsedMilliseconds + 3000;
+    }
+
+    internal void Finish() => Report();
+
+    private void Report() => log?.Invoke($"{stage}: {bytes:N0} / {total:N0} bytes ({clock.Elapsed:g})");
+}
 
 internal static class PatchBackup
 {
@@ -641,14 +663,17 @@ internal static class PatchBackup
         Manifest manifest = new(2, files, newDirectories.OrderByDescending(path => path.Length).ToArray(),
             previous.InstallationId, Guid.NewGuid().ToString("N"), previous.CurrentBackupId);
         SaveManifest(backup, manifest);
+        var backupProgress = new TransferProgress("Backup", log is null ? 0 : files.Where(f => f.Existed)
+            .Sum(f => new FileInfo(PathSafety.Resolve(target, f.Path)).Length), log);
         for (int index = 0; index < files.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Entry file = files[index];
             if (file.Existed)
                 files[index] = file with { Original = CopyFile(PathSafety.Resolve(target, file.Path),
-                    PathSafety.Resolve(originals, file.Path), token: cancellationToken) };
+                    PathSafety.Resolve(originals, file.Path), token: cancellationToken, copied: backupProgress.Add) };
         }
+        backupProgress.Finish();
         manifest = manifest with { Ready = true };
         SaveManifest(backup, manifest);
         cancellationToken.ThrowIfCancellationRequested();
@@ -657,17 +682,19 @@ internal static class PatchBackup
         SaveChain(target, active);
         try
         {
+            var applyProgress = new TransferProgress("Apply", files.Sum(f => f.Patched!.Size), log);
             int completed = 0;
             foreach (Entry file in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 RequireCurrentFile(target, file, allowPatched: false, cancellationToken);
-                CopyFile(PathSafety.Resolve(source, file.Path), PathSafety.Resolve(target, file.Path), file.Patched, cancellationToken);
+                CopyFile(PathSafety.Resolve(source, file.Path), PathSafety.Resolve(target, file.Path), file.Patched, cancellationToken, applyProgress.Add);
                 completed++;
                 progress?.Invoke(completed);
             }
             cancellationToken.ThrowIfCancellationRequested();
             SaveChain(target, active with { Pending = false });
+            applyProgress.Finish();
             return completed;
         }
         catch (Exception applyError)
@@ -962,7 +989,7 @@ internal static class PatchBackup
         return HashAndCopy(input, null, token);
     }
 
-    private static FileStamp CopyFile(string source, string target, FileStamp? expected = null, CancellationToken token = default)
+    private static FileStamp CopyFile(string source, string target, FileStamp? expected = null, CancellationToken token = default, Action<int>? copied = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string temporary = target + ".eternaldownpatcher-" + Guid.NewGuid().ToString("N") + ".tmp";
@@ -972,7 +999,7 @@ internal static class PatchBackup
             using (FileStream input = new(source, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan))
             using (FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024))
             {
-                actual = HashAndCopy(input, output, token);
+                actual = HashAndCopy(input, output, token, copied);
                 output.Flush(flushToDisk: true);
             }
             if (expected is not null && !Same(actual, expected)) throw new InvalidDataException($"File integrity check failed while copying: {source}");
@@ -983,7 +1010,7 @@ internal static class PatchBackup
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
-    private static FileStamp HashAndCopy(Stream input, Stream? output, CancellationToken token)
+    private static FileStamp HashAndCopy(Stream input, Stream? output, CancellationToken token, Action<int>? copied = null)
     {
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[128 * 1024];
@@ -995,6 +1022,7 @@ internal static class PatchBackup
             hash.AppendData(buffer, 0, count);
             output?.Write(buffer, 0, count);
             size += count;
+            copied?.Invoke(count);
         }
         token.ThrowIfCancellationRequested();
         return new(size, Convert.ToHexString(hash.GetHashAndReset()));

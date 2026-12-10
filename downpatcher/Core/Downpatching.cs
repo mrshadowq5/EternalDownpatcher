@@ -395,6 +395,7 @@ public sealed partial class MainForm : Form
 
             if (directUpdate) WriteLog(L("DirectUpdateLog"));
             string username = _steamUsernameTextBox.Text.Trim(), password = _steamPasswordTextBox.Text;
+            var planningTime = Stopwatch.StartNew();
             var manifests = new SteamManifestCache(SteamManifestCache.DefaultRoot,
                 SteamManifestCache.FindExistingFolders(doomRootFolder, outputFolder)
                     .Concat(copies.SelectMany(copy => SteamManifestCache.FindExistingFolders(copy.Folder, outputFolder))),
@@ -470,6 +471,7 @@ public sealed partial class MainForm : Form
             var plan = new GameDownloadPlan(downloadAllFiles, createBackup, validateFiles, outputFolder, doomRootFolder,
                 selectedVersion.ManifestIds, filesToApply);
 
+            WriteLog($"Planning and Steam access: {planningTime.Elapsed:g}");
             var verifiedStamps = createBackup && !downloadAllFiles
                 ? new Dictionary<string, PatchBackup.FileStamp>(StringComparer.OrdinalIgnoreCase) : null;
             var matchingSources = copies.Where(copy => copy.Version?.ManifestIds.SequenceEqual(selectedVersion.ManifestIds) == true)
@@ -488,8 +490,10 @@ public sealed partial class MainForm : Form
                         var needed = remaining.ToHashSet(StringComparer.OrdinalIgnoreCase);
                         targets = targets.Where(file => needed.Contains(file.Path)).ToArray();
                     }
+                    var reuseTime = Stopwatch.StartNew();
                     var reused = await ReuseLocalFilesAsync(sources, folder, targets, token, matchingSources,
                         reuseDestination: directUpdate || upgrade || reuseExistingOutput, searchDrives: _userSettings.SearchAllLocalDrives && !upgrade, inPlace: directUpdate);
+                    WriteLog($"Local file reuse: {reuseTime.Elapsed:g}");
                     WriteLog(LF("ReusedCount", reused.Paths.Count, reused.Bytes / 1_000_000_000d));
                     var missing = targets.Where(file => !reused.Paths.Contains(file.Path)).ToArray();
                     WriteLog(LF("RemainingAfterReuse", missing.Length, missing.Sum(file => file.Size) / 1_000_000_000d));
@@ -505,9 +509,11 @@ public sealed partial class MainForm : Form
                 token.ThrowIfCancellationRequested();
                 _gameFolderStatusLabel.Text = L("StartingSteamDownload");
                 WriteLog(_gameFolderStatusLabel.Text);
+                var downloadTime = Stopwatch.StartNew();
                 await RunDepotDownloaderAsync(depotDownloaderPath, DepotIds, selectedVersion.ManifestIds,
                     fileListPath, fileListPath is not null, verifyExisting, username,
                     password, rememberPassword: true, folder, token);
+                WriteLog($"Steam transfer: {downloadTime.Elapsed:g}");
             }
 
             directFilesMayHaveChanged = directUpdate;
@@ -520,6 +526,7 @@ public sealed partial class MainForm : Form
                 },
                 async (folder, token) =>
                 {
+                    var verificationTime = Stopwatch.StartNew();
                     // DepotDownloader can finish with a depot missing, so verification still needs all the target manifests
                     if (selection is null)
                     {
@@ -535,7 +542,9 @@ public sealed partial class MainForm : Form
                         var repairs = await DownloadedPayload.VerifyStagedRollbackAsync(doomRootFolder!, folder, selection,
                             async paths =>
                             {
+                                verificationTime.Stop();
                                 await FetchFilesAsync(folder, paths, true, token);
+                                verificationTime.Start();
                                 _gameFolderStatusLabel.Text = L("VerifyingDownload");
                                 WriteLog(_gameFolderStatusLabel.Text);
                             }, token, verificationProgress, verifiedStamps, WriteLogThreadSafe);
@@ -558,6 +567,7 @@ public sealed partial class MainForm : Form
                             throw new InvalidOperationException(L(directUpdate ? "DirectExecutableMismatch" : "DownloadedExecutableMismatch"));
                         SaveVersionReceipt(folder, selectedVersion, token);
                     }, token);
+                    WriteLog($"Verification: {verificationTime.Elapsed:g}");
                 },
                 () =>
                 {
