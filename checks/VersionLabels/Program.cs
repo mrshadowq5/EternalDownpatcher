@@ -510,15 +510,13 @@ internal static class Checks
         Assert(form.Controls.Find("seasonalSnow", true).Length == 0, "Snow toggle is still on the main toolbar");
         Assert(title.Bottom <= Field<Label>(form, "_gameFolderStatusLabel").Top, "Window title overlaps the game row");
         Assert(title.PreferredSize.Width <= title.Width && title.PreferredSize.Height <= title.Height, "Window title is clipped");
-        Assert(button.Visible && button.Enabled &&
-            !button.Bounds.IntersectsWith(Field<Button>(form, "_themeToggleButton").Bounds), "Manual update check unavailable or overlaps theme");
+        Assert(!button.Visible && !button.Enabled, "Update icon appeared before a release was detected");
         foreach (bool dark in new[] { true, false })
         {
             Call(form, "ApplyTheme", dark);
-            Assert(button.ForeColor == MainForm.LerpColor(Color.FromArgb(112, 112, 112), MainForm.GetThemePalette(dark).FormBack, 0.10),
-                "Idle update icon must be dim gray");
-            foreach (var icon in new[] { button, Field<Button>(form, "_themeToggleButton"), Field<Button>(form, "_settingsButton") })
-                CheckIconEdges(icon);
+            Assert(!button.Visible, "Changing theme exposed the idle update icon");
+            CheckIconEdges(Field<Button>(form, "_themeToggleButton"));
+            CheckIconEdges(Field<Button>(form, "_settingsButton"));
         }
         Call(form, "SetRunningState", true);
         button.PerformClick();
@@ -527,24 +525,27 @@ internal static class Checks
         var startup = (Task)Call(form, "CheckAppUpdateAsync")!;
         button.PerformClick();
         button.PerformClick();
-        Assert(queries == 1 && button.Visible && !button.Enabled, "Duplicate or hidden update check");
+        Assert(queries == 1 && !button.Visible && !button.Enabled, "Toolbar exposed an update during discovery");
         pending.SetResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         Until(() => startup.IsCompleted);
         var cooldown = Field<System.Windows.Forms.Timer>(form, "_appCheckCooldown");
-        Assert(button.Visible && !button.Enabled && cooldown.Enabled && cooldown.Interval == 5000, "Missing five-second cooldown");
+        Assert(!button.Visible && !button.Enabled && cooldown.Enabled && cooldown.Interval == 5000, "Missing five-second cooldown");
         button.PerformClick();
         ((Task)Call(form, "CheckAppUpdateAsync")!).GetAwaiter().GetResult();
         Assert(queries == 1, "Repeated check during cooldown sent a request");
-        Until(() => button.Enabled);
-        string logBeforeCheck = log.Text;
-        button.PerformClick();
-        Until(() => queries == 2 && button.Enabled);
-        Assert(log.Text == logBeforeCheck, "A manual check with no update changed the output log");
-        button.PerformClick();
-        Until(() => queries == 3 && button.Enabled);
-        Assert(log.Text.Contains("503") && button.Visible, "Failed update check did not allow retry");
-        button.PerformClick();
-        Until(() => queries == 4 && button.Enabled);
+        void CheckAgain()
+        {
+            Until(() => !cooldown.Enabled);
+            var check = (Task)Call(form, "CheckAppUpdateAsync")!;
+            Until(() => check.IsCompleted);
+            check.GetAwaiter().GetResult();
+        }
+        string beforeCheck = log.Text;
+        CheckAgain();
+        Assert(queries == 2 && !button.Visible && log.Text == beforeCheck, "Empty release check changed the toolbar or log");
+        CheckAgain();
+        Assert(queries == 3 && !button.Visible && log.Text.Contains("503"), "Failed check offered an update");
+        CheckAgain();
         foreach (bool dark in new[] { true, false })
         {
             Call(form, "ApplyTheme", dark);

@@ -23,7 +23,7 @@ public sealed partial class MainForm : Form
         _appUpdateButton.Name = "appUpdate";
         _appUpdateButton.SetBounds(580, 10, 34, 28);
         _appUpdateButton.Click += AppUpdateButton_Click;
-        _appUpdateButton.Visible = _appUpdateSupported;
+        _appUpdateButton.Visible = false;
 
         _gameFolderStatusLabel.SetBounds(12, 39, 455, 22);
         _gameFolderStatusLabel.Text = "Doom Eternal root folder has not been selected.";

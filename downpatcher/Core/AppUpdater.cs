@@ -474,25 +474,16 @@ public sealed partial class MainForm
     private void RefreshAppUpdateButton()
     {
         var release = _availableAppRelease;
-        _appUpdateButton.Visible = _appUpdateSupported;
-        _appUpdateButton.Enabled = _appUpdateSupported && _appUpdateCheck is null && (release is not null || !_appCheckCooldown.Enabled)
+        _appUpdateButton.Visible = _appUpdateSupported && release is not null;
+        _appUpdateButton.Enabled = _appUpdateSupported && release is not null && _appUpdateCheck is null
             && !_isRunning && !_appInstallRequested && !_appUpdatePromptOpen;
-        string hint = release is not null ? LF("AppUpdateInstallHint", release.Version)
-            : _appUpdateCheck is not null ? L("AppUpdateChecking")
-            : _appCheckCooldown.Enabled ? L("AppUpdateCooldown")
-            : L("AppUpdateCheckHint");
-        SetButtonHint(_appUpdateButton, hint);
+        if (release is not null) SetButtonHint(_appUpdateButton, LF("AppUpdateInstallHint", release.Version));
         ApplyThemeToControl(_appUpdateButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
     }
 
-    private async void AppUpdateButton_Click(object? sender, EventArgs e)
+    private void AppUpdateButton_Click(object? sender, EventArgs e)
     {
-        if (!_appUpdateButton.Enabled) return;
-        if (_availableAppRelease is null)
-        {
-            await CheckAppUpdateAsync();
-            return;
-        }
+        if (!_appUpdateButton.Enabled || _availableAppRelease is null) return;
         _appInstallRequested = true;
         RefreshAppUpdateButton();
         _appUpdateTimer.Start();
