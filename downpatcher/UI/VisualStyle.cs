@@ -1004,26 +1004,29 @@ internal sealed class ActionButton : Button
     {
         var state = graphics.Save();
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        graphics.TranslateTransform((Width - 1) / 2f, (Height - 1) / 2f);
         float scale = DeviceDpi / 96f;
-        graphics.ScaleTransform(scale, scale);
-        using var pen = new Pen(ink, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        float stroke = 1.4f * scale;
+        float offset = (int)MathF.Round(stroke) % 2 == 0 ? 0f : 0.5f;
+        // Align the straight strokes to device pixels while keeping diagonals antialiased.
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        graphics.TranslateTransform(Width / 2 + offset, Height / 2 + offset);
+        PointF At(int x, int y) => new(MathF.Round(x * scale), MathF.Round(y * scale));
+        using var pen = new Pen(ink, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         if (_glyph == ButtonGlyph.Copy)
         {
-            graphics.DrawRoundedRectangle(pen, new RectangleF(-2.5f, -2.5f, 9, 10), new SizeF(2, 2));
-            graphics.DrawLines(pen, new PointF[] { new(-5, 4), new(-6, 4), new(-6, -6), new(2.5f, -6), new(2.5f, -5) });
+            graphics.DrawLines(pen, new[] { At(-6, 3), At(-6, -7), At(2, -7) });
+            graphics.DrawPolygon(pen, new[] { At(-2, -3), At(6, -3), At(6, 7), At(-2, 7) });
         }
         else
         {
-            PointF[] folder = [new(7, -1), new(7, -3.5f), new(-0.5f, -3.5f), new(-2.5f, -5.5f),
-                new(-7, -5.5f), new(-7, 5.5f), new(7, 5.5f)];
-            graphics.DrawLines(pen, folder);
+            PointF[] folder = [At(7, -3), At(-1, -3), At(-3, -5), At(-7, -5), At(-7, 6), At(7, 6)];
             if (_glyph == ButtonGlyph.Folder)
-                graphics.DrawLine(pen, 7, 5.5f, 7, -1);
+                graphics.DrawPolygon(pen, folder);
             else
             {
-                graphics.DrawLine(pen, 0, 0.75f, 8, 0.75f);
-                graphics.DrawLines(pen, new PointF[] { new(5.5f, -1.75f), new(8, 0.75f), new(5.5f, 3.25f) });
+                graphics.DrawLines(pen, folder);
+                graphics.DrawLine(pen, At(0, 1), At(8, 1));
+                graphics.DrawLines(pen, new[] { At(5, -2), At(8, 1), At(5, 4) });
             }
         }
         graphics.Restore(state);
