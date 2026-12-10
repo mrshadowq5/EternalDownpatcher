@@ -4,6 +4,8 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Globalization;
+using System.Net;
 
 namespace EternalDownpatcher.WinForms;
 
@@ -260,3 +262,226 @@ internal static class AppUpdater
     }
 }
 
+internal sealed class AppUpdateRateLimitException(DateTimeOffset retryAt) : HttpRequestException("GitHub rate limit exceeded")
+{
+    internal DateTimeOffset RetryAt { get; } = retryAt;
+
+    internal static async Task ThrowIfLimitedAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        if (response.StatusCode is not (HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)) return;
+
+        var headers = response.Headers;
+        var retry = headers.RetryAfter;
+        bool exhausted = headers.TryGetValues("X-RateLimit-Remaining", out var remaining) && remaining.Contains("0");
+        if (response.StatusCode == HttpStatusCode.Forbidden && !exhausted && retry is null &&
+            !MentionsRateLimit(response.ReasonPhrase))
+        {
+            using var body = new MemoryStream();
+            await DepotDownloaderSetup.CopyResponseAsync(response, body, 64 * 1024, null, token).ConfigureAwait(false);
+            if (!MentionsRateLimit(Encoding.UTF8.GetString(body.ToArray()))) return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var until = retry?.Date ?? DateTimeOffset.MinValue;
+        if (retry?.Delta is { } delay) until = now + delay;
+        if (exhausted && headers.TryGetValues("X-RateLimit-Reset", out var reset) &&
+            long.TryParse(reset.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out long seconds) &&
+            seconds <= DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+        {
+            var resetTime = DateTimeOffset.FromUnixTimeSeconds(seconds);
+            if (resetTime > until) until = resetTime;
+        }
+        throw new AppUpdateRateLimitException(until > now ? until : now.AddMinutes(1));
+    }
+
+    private static bool MentionsRateLimit(string? text) =>
+        text?.Contains("rate limit", StringComparison.OrdinalIgnoreCase) == true ||
+        text?.Contains("rate-limit", StringComparison.OrdinalIgnoreCase) == true;
+}
+
+internal sealed class AppUpdateRetry(string cacheFolder)
+{
+    internal async Task<AppRelease?> CheckAsync(Func<CancellationToken, Task<AppRelease?>> check,
+        Action<DateTimeOffset, bool> reportLimit, CancellationToken token)
+    {
+        var until = ReadDeadline();
+        bool isRetry = until > DateTimeOffset.UtcNow;
+        if (isRetry) reportLimit(until, true);
+
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var delay = until - DateTimeOffset.UtcNow;
+            if (delay > TimeSpan.Zero)
+            {
+                // A later deadline from another running copy takes precedence.
+                await Task.Delay(delay < TimeSpan.FromDays(1) ? delay : TimeSpan.FromDays(1), token);
+                var sharedDeadline = ReadDeadline();
+                if (sharedDeadline > until)
+                {
+                    until = sharedDeadline;
+                    reportLimit(until, true);
+                }
+                continue;
+            }
+
+            try
+            {
+                using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
+                request.CancelAfter(TimeSpan.FromSeconds(15));
+                return await check(request.Token);
+            }
+            catch (AppUpdateRateLimitException limit)
+            {
+                until = limit.RetryAt;
+                Remember(until);
+                token.ThrowIfCancellationRequested();
+                reportLimit(until, !isRetry);
+                if (isRetry) return null;
+                isRetry = true;
+            }
+        }
+    }
+
+    // Independent deadlines let concurrent app instances extend the wait without overwriting each other.
+    private void Remember(DateTimeOffset until)
+    {
+        try
+        {
+            Directory.CreateDirectory(cacheFolder);
+            string file = until.UtcTicks.ToString(CultureInfo.InvariantCulture) + ".until";
+            using var marker = File.Open(Path.Combine(cacheFolder, file), FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private DateTimeOffset ReadDeadline()
+    {
+        long latest = 0;
+        long now = DateTimeOffset.UtcNow.UtcTicks;
+        try
+        {
+            if (!Directory.Exists(cacheFolder)) return DateTimeOffset.MinValue;
+            foreach (string file in Directory.EnumerateFiles(cacheFolder, "*.until"))
+            {
+                if (!long.TryParse(Path.GetFileNameWithoutExtension(file), NumberStyles.None, CultureInfo.InvariantCulture,
+                        out long ticks) || ticks > DateTimeOffset.MaxValue.UtcTicks) continue;
+                if (ticks > now) latest = Math.Max(latest, ticks);
+                else
+                {
+                    try { File.Delete(file); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return new DateTimeOffset(latest, TimeSpan.Zero);
+    }
+}
+
+public sealed partial class MainForm
+{
+    private readonly System.Windows.Forms.Timer _appUpdateTimer = new() { Interval = 500 };
+    private readonly Button _appUpdateButton = new();
+    private readonly bool _appUpdateSupported = AppUpdater.SupportsAutomaticUpdate(AppContext.BaseDirectory);
+    private readonly Func<HttpClient> _createAppUpdateClient;
+    private readonly AppUpdateRetry _appUpdateRetry;
+    private CancellationTokenSource? _appUpdateCheck;
+    private AppRelease? _availableAppRelease;
+    private bool _appInstallRequested;
+    private bool _appUpdatePromptOpen;
+
+    private void RefreshAppUpdateButton()
+    {
+        _appUpdateButton.Enabled = _appUpdateSupported && !_isRunning && !_appInstallRequested && !_appUpdatePromptOpen;
+        SetButtonHint(_appUpdateButton, _availableAppRelease is { } release
+            ? LF("AppUpdateInstallHint", release.Version)
+            : L("AppUpdateCheckHint"));
+        ApplyThemeToControl(_appUpdateButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
+    }
+
+    private async void AppUpdateButton_Click(object? sender, EventArgs e)
+    {
+        if (!_appUpdateButton.Enabled) return;
+        _appInstallRequested = true;
+        RefreshAppUpdateButton();
+        if (_availableAppRelease is not null)
+        {
+            _appUpdateTimer.Start();
+            InstallPendingAppUpdate(sender, e);
+            return;
+        }
+        WriteLog(L("AppUpdateChecking"));
+        await CheckAppUpdateAsync();
+    }
+
+    private async Task CheckAppUpdateAsync()
+    {
+        if (!_appUpdateSupported || _appUpdateCheck is not null) return;
+        using var cancellation = new CancellationTokenSource();
+        _appUpdateCheck = cancellation;
+        try
+        {
+            using var client = _createAppUpdateClient();
+            bool rateLimited = false;
+            var release = await _appUpdateRetry.CheckAsync(token => AppUpdater.CheckAsync(client, AppVersion, token),
+                (until, willRetry) =>
+                {
+                    rateLimited = !willRetry;
+                    WriteLog(LF(willRetry ? "AppUpdateRateLimited" : "AppUpdateRateLimitedAgain", until.ToLocalTime()));
+                }, cancellation.Token);
+            if (cancellation.IsCancellationRequested || IsDisposed || Disposing) return;
+            _availableAppRelease = release;
+            if (release is not null)
+            {
+                WriteLog(LF("AppUpdateAvailable", release.Version));
+                if (_appInstallRequested) _appUpdateTimer.Start();
+            }
+            else if (_appInstallRequested && !rateLimited) WriteLog(L("AppUpdateCurrent"));
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or
+            System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
+        {
+            if (!IsDisposed && !Disposing && !cancellation.IsCancellationRequested)
+                WriteLog(LF("AppUpdateCheckFailed", error.Message));
+        }
+        finally
+        {
+            _appUpdateCheck = null;
+            if (_availableAppRelease is null) _appInstallRequested = false;
+            if (!IsDisposed && !Disposing) RefreshAppUpdateButton();
+        }
+    }
+
+    private void InstallPendingAppUpdate(object? sender, EventArgs e)
+    {
+        if (!_appInstallRequested || _availableAppRelease is not { } release || _isRunning || _depotUpdatePromptOpen || _appUpdatePromptOpen ||
+            !Visible || !Enabled || IsDisposed || Disposing || OwnedForms.Length > 0) return;
+        _appUpdateTimer.Stop();
+        _appUpdatePromptOpen = true;
+        string? stage = null;
+        try
+        {
+            using var progress = new DepotDownloaderProgressForm(_userSettings.Language, _isDarkTheme, async (status, token) =>
+            {
+                using var client = _createAppUpdateClient();
+                stage = await AppUpdater.PrepareAsync(AppContext.BaseDirectory, release, client, status, token);
+            }, appUpdate: true);
+            var result = progress.ShowDialog(this);
+            if (result == DialogResult.Abort) throw progress.Error ?? new IOException();
+            if (result != DialogResult.OK || stage is null) return;
+            AppUpdater.LaunchHelper(stage, recover: false);
+            stage = null; // The helper now owns the staged files.
+            _availableAppRelease = null;
+            Close();
+        }
+        catch (Exception error) { ShowErrorKey("AppUpdateFailed", error.Message); }
+        finally
+        {
+            _appUpdatePromptOpen = false;
+            _appInstallRequested = false;
+            if (stage is not null) AppUpdater.Clean(AppContext.BaseDirectory, stage);
+            if (!IsDisposed && !Disposing) RefreshAppUpdateButton();
+        }
+    }
+}

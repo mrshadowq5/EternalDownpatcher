@@ -6,10 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../downpatcher/PatchBackup.cs" Link="PatchBackup.cs" />
-    <Compile Include="../../downpatcher/ManifestRollbackPlanner.cs" Link="ManifestRollbackPlanner.cs" />
-    <Compile Include="../../downpatcher/SteamManifestReader.cs" Link="SteamManifestReader.cs" />
-    <Compile Include="../../downpatcher/DownloadedPayload.cs" Link="DownloadedPayload.cs" />
-    <Compile Include="../../downpatcher/GameDownloadOperation.cs" Link="GameDownloadOperation.cs" />
+    <Compile Include="../../downpatcher/Core/SteamManifests.cs" Link="SteamManifests.cs" />
+    <Compile Include="../../downpatcher/Core/GameFiles.cs" Link="GameFiles.cs" />
   </ItemGroup>
 </Project>

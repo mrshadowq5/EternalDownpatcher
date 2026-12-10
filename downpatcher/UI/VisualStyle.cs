@@ -1,0 +1,1139 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+namespace EternalDownpatcher.WinForms;
+
+public sealed partial class MainForm
+{
+    #region Theme
+
+    private void PaintVersionItem(object? sender, DrawItemEventArgs e)
+    {
+        bool closedField = (e.State & DrawItemState.ComboBoxEdit) != 0;
+        bool selected = (e.State & DrawItemState.Selected) != 0;
+        Color background = !closedField && selected ? SystemColors.Highlight : _versionComboBox.BackColor;
+        Color foreground = !_versionComboBox.Enabled ? SystemColors.GrayText :
+            !closedField && selected ? SystemColors.HighlightText : _versionComboBox.ForeColor;
+        using var fill = new SolidBrush(background);
+        e.Graphics.FillRectangle(fill, e.Bounds);
+
+        if (e.Index >= 0 && e.Index < _versionComboBox.Items.Count)
+        {
+            string text = _versionComboBox.GetItemText(_versionComboBox.Items[e.Index]) ?? string.Empty;
+            TextRenderer.DrawText(e.Graphics, text, _versionComboBox.Font, e.Bounds, foreground,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+
+        if (closedField && _versionComboBox.Focused && ShowFocusCues)
+        {
+            using var focus = new Pen(foreground);
+            e.Graphics.DrawLine(focus, e.Bounds.Left + 2, e.Bounds.Bottom - 1,
+                e.Bounds.Right - 3, e.Bounds.Bottom - 1);
+        }
+        else if (!closedField)
+            e.DrawFocusRectangle();
+    }
+
+    private static void PaintModeCheckBox(object? sender, PaintEventArgs e)
+    {
+        if (sender is CheckBox checkBox)
+            PaintCheckBox(checkBox, e.Graphics, drawFocus: false);
+    }
+
+    private void PaintModeRadioButton(object? sender, PaintEventArgs e)
+    {
+        if (sender is not RadioButton radioButton)
+            return;
+        Color accent = radioButton.FlatAppearance.CheckedBackColor;
+        Color backgroundColor = LerpColor(radioButton.BackColor, radioButton.ForeColor, 0.055);
+        if (radioButton.Enabled && radioButton.Checked)
+            backgroundColor = LerpColor(backgroundColor, accent, 0.24);
+        if (radioButton.Enabled && radioButton.ClientRectangle.Contains(radioButton.PointToClient(MousePosition)))
+            backgroundColor = LerpColor(backgroundColor, radioButton.ForeColor,
+                radioButton.Capture && MouseButtons.HasFlag(MouseButtons.Left) ? 0.15 : 0.08);
+        Color textColor = radioButton.Enabled ? radioButton.ForeColor : LerpColor(backgroundColor, radioButton.ForeColor, 0.65);
+        Color outline = radioButton.Enabled && radioButton.Checked ? accent :
+            LerpColor(backgroundColor, radioButton.ForeColor, radioButton.Enabled ? 0.35 : 0.2);
+        ActionButton.PaintSurface(e.Graphics, radioButton, backgroundColor, LerpColor(backgroundColor, outline, 0.65),
+            radioButton.Focused && ShowFocusCues ? textColor : Color.Empty);
+
+        float scale = radioButton.DeviceDpi / 96F;
+        int size = (int)Math.Round(14 * scale);
+        int inset = (int)Math.Round(8 * scale);
+        Rectangle glyph = new(inset, (radioButton.Height - size) / 2, size - 1, size - 1);
+        Color glyphColor = radioButton.Enabled && radioButton.Checked ? accent : LerpColor(backgroundColor, radioButton.ForeColor, 0.08);
+        using SolidBrush fill = new(glyphColor);
+        using Pen border = new(radioButton.Enabled && radioButton.Checked ? accent : LerpColor(backgroundColor, radioButton.ForeColor, 0.5));
+        var state = e.Graphics.Save();
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        e.Graphics.FillEllipse(fill, glyph);
+        e.Graphics.DrawEllipse(border, glyph);
+        if (radioButton.Checked)
+        {
+            int innerInset = (int)Math.Round(4 * scale);
+            using SolidBrush dot = new(radioButton.Enabled ? Color.White : textColor);
+            e.Graphics.FillEllipse(dot, Rectangle.Inflate(glyph, -innerInset, -innerInset));
+        }
+        e.Graphics.Restore(state);
+        Rectangle text = Rectangle.FromLTRB(glyph.Right + inset, 0, radioButton.Width - inset, radioButton.Height);
+        TextRenderer.DrawText(e.Graphics, radioButton.Text, radioButton.Font, text, textColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+    }
+
+    internal static void PaintCheckBox(CheckBox checkBox, Graphics graphics, bool drawFocus)
+    {
+        Color accent = checkBox.FlatAppearance.CheckedBackColor;
+        Color backgroundColor = checkBox.BackColor;
+        Color textColor = checkBox.Enabled ? checkBox.ForeColor : LerpColor(backgroundColor, checkBox.ForeColor, 0.65);
+        using SolidBrush background = new(backgroundColor);
+        graphics.FillRectangle(background, checkBox.ClientRectangle);
+
+        float scale = checkBox.DeviceDpi / 96F;
+        int size = (int)Math.Round(13 * scale);
+        int inset = (int)Math.Round(scale);
+        Rectangle glyph = new(inset, (checkBox.Height - size) / 2, size - 1, size - 1);
+        Color glyphColor = checkBox.Enabled && checkBox.Checked ? accent : LerpColor(backgroundColor, checkBox.ForeColor, 0.08);
+        using SolidBrush fill = new(glyphColor);
+        using Pen border = new(checkBox.Enabled && checkBox.Checked ? accent : LerpColor(backgroundColor, checkBox.ForeColor, 0.5));
+        graphics.FillRectangle(fill, glyph);
+        graphics.DrawRectangle(border, glyph);
+        if (checkBox.CheckState != CheckState.Unchecked)
+        {
+            using Pen mark = new(checkBox.Enabled ? Color.White : textColor, Math.Max(1, 2 * scale));
+            if (checkBox.CheckState == CheckState.Indeterminate)
+                graphics.DrawLine(mark, glyph.Left + glyph.Width * 0.2F, glyph.Top + glyph.Height * 0.5F,
+                    glyph.Left + glyph.Width * 0.8F, glyph.Top + glyph.Height * 0.5F);
+            else
+                graphics.DrawLines(mark, [
+                    new PointF(glyph.Left + glyph.Width * 0.2F, glyph.Top + glyph.Height * 0.5F),
+                    new PointF(glyph.Left + glyph.Width * 0.45F, glyph.Top + glyph.Height * 0.75F),
+                    new PointF(glyph.Left + glyph.Width * 0.8F, glyph.Top + glyph.Height * 0.2F)]);
+        }
+        Rectangle text = Rectangle.FromLTRB(glyph.Right + (int)Math.Round(5 * scale), 0, checkBox.Width, checkBox.Height);
+        TextRenderer.DrawText(graphics, checkBox.Text, checkBox.Font, text, textColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        if (drawFocus && checkBox.Enabled && checkBox.Focused)
+        {
+            using Pen focus = new(textColor, Math.Max(1, scale));
+            int y = glyph.Bottom + (int)Math.Round(2 * scale);
+            graphics.DrawLine(focus, glyph.Left, y, glyph.Right, y);
+        }
+    }
+
+    internal readonly record struct ThemePalette(Color FormBack, Color TextColor, Color MutedTextColor, Color InputBack, Color InputFore, Color InputBorder, Color ButtonBack, Color ButtonFore, Color ButtonHover, Color ButtonDown, Color ErrorColor, Color SuccessColor, Color LogBack, Color LogFore, Color AccentColor);
+    private void ConfigureThemeTransition()
+    {
+        _themeTransitionTimer.Interval = 15;
+        _themeTransitionTimer.Tick += ThemeTransitionTimer_Tick;
+    }
+
+    private void StartThemeTransition(bool dark)
+    {
+        _themeTransitionTimer.Stop();
+        _targetDarkTheme = dark;
+        _themeTransitionFrame = 0;
+        _themeTransitionFrom = CaptureCurrentThemePalette();
+        _themeTransitionTo = GetThemePalette(dark);
+        UpdateThemeToggleHint();
+        _themeToggleButton.Invalidate();
+        _themeTransitionTimer.Start();
+    }
+
+    private void ThemeTransitionTimer_Tick(object? sender, EventArgs e)
+    {
+        _themeTransitionFrame++;
+        double progress = Math.Min(1.0, (double)_themeTransitionFrame / ThemeTransitionFrames);
+        progress = progress * progress * (3.0 - 2.0 * progress);
+        ThemePalette palette = LerpThemePalette(_themeTransitionFrom, _themeTransitionTo, progress);
+        ApplyThemePalette(palette, _targetDarkTheme);
+        if (_themeTransitionFrame < ThemeTransitionFrames)
+        {
+            return;
+        }
+
+        _themeTransitionTimer.Stop();
+        _isDarkTheme = _targetDarkTheme;
+        ApplyTheme(_isDarkTheme);
+    }
+
+    private ThemePalette CaptureCurrentThemePalette()
+    {
+        ThemePalette fallback = GetThemePalette(_isDarkTheme);
+        return new ThemePalette(BackColor, ForeColor, fallback.MutedTextColor, _steamUsernameTextBox.BackColor, _steamUsernameTextBox.ForeColor, fallback.InputBorder, _restoreBackupButton.BackColor, _restoreBackupButton.ForeColor, fallback.ButtonHover, fallback.ButtonDown, fallback.ErrorColor, fallback.SuccessColor, _consoleBox.BackColor, _consoleBox.ForeColor, _downloadAllFilesRadioButton.FlatAppearance.CheckedBackColor);
+    }
+
+    internal static ThemePalette GetThemePalette(bool dark)
+    {
+        if (dark)
+        {
+            return new ThemePalette(Color.FromArgb(21, 23, 28), Color.FromArgb(235, 238, 245), Color.FromArgb(170, 176, 188), Color.FromArgb(32, 36, 43), Color.FromArgb(240, 243, 250), Color.FromArgb(74, 82, 97), Color.FromArgb(42, 47, 56), Color.FromArgb(240, 243, 250), Color.FromArgb(52, 59, 70), Color.FromArgb(35, 40, 48), Color.FromArgb(255, 107, 107), Color.FromArgb(123, 216, 143), Color.Black, Color.FromArgb(235, 235, 235), Color.FromArgb(0, 120, 215));
+        }
+
+        Color ink = Color.FromArgb(39, 49, 57);
+        return new ThemePalette(
+            FormBack: Color.FromArgb(202, 207, 211),
+            TextColor: ink,
+            MutedTextColor: Color.FromArgb(69, 79, 88),
+            InputBack: Color.FromArgb(226, 230, 232),
+            InputFore: ink,
+            InputBorder: Color.FromArgb(89, 103, 114),
+            ButtonBack: Color.FromArgb(188, 197, 204),
+            ButtonFore: ink,
+            ButtonHover: Color.FromArgb(177, 190, 199),
+            ButtonDown: Color.FromArgb(164, 180, 192),
+            ErrorColor: Color.FromArgb(143, 52, 55),
+            SuccessColor: Color.FromArgb(43, 93, 71),
+            LogBack: Color.FromArgb(52, 61, 68),
+            LogFore: Color.FromArgb(222, 228, 232),
+            AccentColor: Color.FromArgb(48, 92, 124));
+    }
+
+    private static ThemePalette LerpThemePalette(ThemePalette from, ThemePalette to, double amount)
+    {
+        return new ThemePalette(LerpColor(from.FormBack, to.FormBack, amount), LerpColor(from.TextColor, to.TextColor, amount), LerpColor(from.MutedTextColor, to.MutedTextColor, amount), LerpColor(from.InputBack, to.InputBack, amount), LerpColor(from.InputFore, to.InputFore, amount), LerpColor(from.InputBorder, to.InputBorder, amount), LerpColor(from.ButtonBack, to.ButtonBack, amount), LerpColor(from.ButtonFore, to.ButtonFore, amount), LerpColor(from.ButtonHover, to.ButtonHover, amount), LerpColor(from.ButtonDown, to.ButtonDown, amount), LerpColor(from.ErrorColor, to.ErrorColor, amount), LerpColor(from.SuccessColor, to.SuccessColor, amount), LerpColor(from.LogBack, to.LogBack, amount), LerpColor(from.LogFore, to.LogFore, amount), LerpColor(from.AccentColor, to.AccentColor, amount));
+    }
+
+    internal static Color LerpColor(Color from, Color to, double amount)
+    {
+        int red = LerpByte(from.R, to.R, amount);
+        int green = LerpByte(from.G, to.G, amount);
+        int blue = LerpByte(from.B, to.B, amount);
+        return Color.FromArgb(red, green, blue);
+    }
+
+    private static int LerpByte(int from, int to, double amount)
+    {
+        return (int)Math.Round(from + ((to - from) * amount));
+    }
+
+    private void ApplyTheme(bool dark)
+    {
+        _targetDarkTheme = _isDarkTheme = dark;
+        ApplyThemePalette(GetThemePalette(dark), dark);
+        UpdateThemeToggleHint();
+    }
+
+    private void ApplyThemePalette(ThemePalette palette, bool dark)
+    {
+        SuspendLayout();
+        BackColor = palette.FormBack;
+        ForeColor = palette.TextColor;
+        foreach (Control control in Controls)
+        {
+            ApplyThemeToControl(control, palette, dark);
+        }
+
+        _consoleBox.BackColor = palette.LogBack;
+        _consoleBox.ForeColor = palette.LogFore;
+        ApplyStatusLabelColors(palette);
+        ResumeLayout();
+        Invalidate(true);
+    }
+
+    private void ApplyThemeToControl(Control control, ThemePalette palette, bool dark)
+    {
+        if (control is InputFrame field)
+        {
+            field.SetTheme(palette);
+            return;
+        }
+        if (control is TextBox textBox)
+        {
+            bool isLog = ReferenceEquals(textBox, _consoleBox);
+            textBox.BackColor = isLog ? palette.LogBack : palette.InputBack;
+            textBox.ForeColor = isLog ? palette.LogFore : palette.InputFore;
+            textBox.BorderStyle = BorderStyle.FixedSingle;
+        }
+        else if (control is ComboBox comboBox)
+        {
+            comboBox.BackColor = palette.InputBack;
+            comboBox.ForeColor = palette.InputFore;
+            comboBox.FlatStyle = FlatStyle.Flat;
+        }
+        else if (control is ActionButton action)
+        {
+            ButtonTone tone = ButtonTone.Secondary;
+            if (action == _startButton)
+                tone = _isRunning && !_isRestoringBackup ? ButtonTone.Danger : ButtonTone.Primary;
+            else if (action == _copyLogButton || action == _openOutputFolderButton || action == _selectDownpatchFolderButton)
+                tone = ButtonTone.Quiet;
+            action.SetTheme(palette, tone);
+        }
+        else if (control is Button button && IsToolbarIcon(button))
+        {
+            button.UseVisualStyleBackColor = false;
+            button.FlatStyle = FlatStyle.Flat;
+            button.FlatAppearance.BorderSize = 0;
+            button.Cursor = Cursors.Hand;
+            button.BackColor = palette.FormBack;
+            button.ForeColor = button == _appUpdateButton ? palette.SuccessColor : palette.TextColor;
+            button.FlatAppearance.MouseOverBackColor = LerpColor(palette.FormBack, button.ForeColor, 0.10);
+            button.FlatAppearance.MouseDownBackColor = LerpColor(palette.FormBack, button.ForeColor, 0.19);
+        }
+        else if (control is RadioButton radioButton)
+        {
+            radioButton.BackColor = palette.FormBack;
+            radioButton.ForeColor = palette.TextColor;
+            radioButton.FlatStyle = FlatStyle.Flat;
+            radioButton.FlatAppearance.CheckedBackColor = palette.AccentColor;
+        }
+        else if (control is CheckBox checkBox)
+        {
+            checkBox.BackColor = palette.FormBack;
+            checkBox.ForeColor = palette.TextColor;
+            checkBox.FlatStyle = FlatStyle.Flat;
+            checkBox.FlatAppearance.BorderColor = palette.InputBorder;
+            checkBox.FlatAppearance.CheckedBackColor = palette.AccentColor;
+            checkBox.FlatAppearance.MouseOverBackColor = palette.ButtonHover;
+        }
+        else if (control is Label label)
+        {
+            label.BackColor = palette.FormBack;
+            if (label == _gameFolderStatusLabel || label == _requiredFieldsLabel)
+            {
+                ApplyStatusLabelColors(palette);
+            }
+            else if (label == _titleLabel)
+            {
+                label.ForeColor = dark ? Color.FromArgb(245, 247, 255) : Color.FromArgb(20, 24, 31);
+            }
+            else if (string.IsNullOrWhiteSpace(label.Text))
+            {
+                label.ForeColor = palette.MutedTextColor;
+            }
+            else
+            {
+                label.ForeColor = palette.TextColor;
+            }
+        }
+        else
+        {
+            control.BackColor = palette.FormBack;
+            control.ForeColor = palette.TextColor;
+        }
+
+        foreach (Control child in control.Controls)
+        {
+            ApplyThemeToControl(child, palette, dark);
+        }
+    }
+
+    private void ApplyStatusLabelColors(ThemePalette palette)
+    {
+        _gameFolderStatusLabel.ForeColor = _isRestoringBackup ? palette.TextColor :
+            IsPositiveStatus(_gameFolderStatusLabel.Text) ? palette.SuccessColor : palette.ErrorColor;
+        _requiredFieldsLabel.ForeColor = IsPositiveStatus(_requiredFieldsLabel.Text) ? palette.SuccessColor : palette.ErrorColor;
+    }
+
+    private static bool IsPositiveStatus(string text)
+    {
+        string value = text.ToLowerInvariant();
+        return value.Contains("ready") || value.Contains("готово") || value.Contains("listo") || value.Contains("root selected") || value.Contains("папка выбрана") || value.Contains("carpeta seleccionada") || value.Contains("download all files mode") || value.Contains("режим download all files") || value.Contains("modo download all files") || value.Contains("installed version") || value.Contains("установленная версия") || value.Contains("versión instalada");
+    }
+
+    private void ThemeToggleButton_Click(object? sender, EventArgs e)
+    {
+        bool newDarkMode = !_targetDarkTheme;
+        _userSettings.DarkMode = newDarkMode;
+        if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
+        StartThemeTransition(newDarkMode);
+    }
+
+    #endregion
+
+    #region Icons
+
+    private bool IsToolbarIcon(Control control) =>
+        control == _appUpdateButton || control == _themeToggleButton || control == _settingsButton;
+
+    private static readonly PointF[] SettingsOutline = CreateSettingsOutline();
+
+    private static PointF[] CreateSettingsOutline()
+    {
+        const int teeth = 6;
+        ReadOnlySpan<(float Angle, float Radius)> tooth = [(-21, 5.8f), (-12, 8.3f), (12, 8.3f), (21, 5.8f)];
+        var outline = new PointF[teeth * tooth.Length];
+        int index = 0;
+        for (int i = 0; i < teeth; i++)
+        {
+            foreach (var (offset, radius) in tooth)
+            {
+                float angle = (i * 60 - 90 + offset) * MathF.PI / 180;
+                var (y, x) = MathF.SinCos(angle);
+                outline[index++] = new PointF(radius * x, radius * y);
+            }
+        }
+        return outline;
+    }
+
+    private void PaintToolbarIcon(object? sender, PaintEventArgs e)
+    {
+        if (sender is not Button button) return;
+        Color ink = button.Enabled ? button.ForeColor : LerpColor(button.BackColor, button.ForeColor, 0.55);
+        var g = e.Graphics;
+        bool hovered = button.ClientRectangle.Contains(button.PointToClient(Cursor.Position));
+        bool pressed = hovered && button.Capture && MouseButtons.HasFlag(MouseButtons.Left);
+        Color surface = button.Enabled && hovered
+            ? (pressed ? button.FlatAppearance.MouseDownBackColor : button.FlatAppearance.MouseOverBackColor)
+            : button.BackColor;
+        ActionButton.PaintSurface(g, button, surface, surface,
+            button.Focused && ShowFocusCues ? ink : Color.Empty, inset: 2);
+        var state = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float scale = button.DeviceDpi / 96f;
+        g.TranslateTransform((button.ClientSize.Width - 1) / 2f, (button.ClientSize.Height - 1) / 2f);
+        g.ScaleTransform(scale, scale);
+
+        using var stroke = new Pen(ink, button == _appUpdateButton ? 2.2f : 1.6f)
+        {
+            StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
+        };
+        if (button == _appUpdateButton)
+        {
+            g.DrawLine(stroke, 0, -8, 0, 2.6f);
+            PointF[] arrow = [new(-5, -1.5f), new(0, 3.5f), new(5, -1.5f)];
+            g.DrawLines(stroke, arrow);
+            g.DrawLine(stroke, -6, 8, 6, 8);
+        }
+        else if (button == _settingsButton)
+        {
+            g.DrawPolygon(stroke, SettingsOutline);
+            g.DrawEllipse(stroke, -2.6f, -2.6f, 5.2f, 5.2f);
+        }
+        else if (_targetDarkTheme)
+        {
+            g.DrawEllipse(stroke, -3.6f, -3.6f, 7.2f, 7.2f);
+            for (int i = 0; i < 8; i++)
+            {
+                g.DrawLine(stroke, 0, -6.3f, 0, -8.2f);
+                g.RotateTransform(45);
+            }
+        }
+        else
+        {
+            using var crescent = new GraphicsPath();
+            crescent.AddArc(-8, -8, 16, 16, 20, 250);
+            crescent.AddBezier(0f, -8f, -3.6f, -2.3f, 1f, 4.7f, 7.52f, 2.74f);
+            crescent.CloseFigure();
+            g.DrawPath(stroke, crescent);
+        }
+        g.Restore(state);
+    }
+
+    private void UpdateThemeToggleHint() =>
+        SetButtonHint(_themeToggleButton, L(_targetDarkTheme ? "SwitchToLightTheme" : "SwitchToDarkTheme"));
+
+    private void SetButtonHint(Button button, string text)
+    {
+        button.AccessibleName = text;
+        _versionToolTip.SetToolTip(button, text);
+    }
+
+    private void UpdateActionButton()
+    {
+        bool cancel = _isRunning && !_isRestoringBackup;
+        bool stopping = _operationCancellation?.IsCancellationRequested == true;
+        string action = _downloadAllFilesRadioButton.Checked ? "Download" : "Downpatch";
+        _startButton.Text = L(cancel ? (stopping ? "CancellingAction" : "CancelAction") : action);
+        _startButton.Enabled = _isRunning ? cancel && _operationCancellation != null && !stopping : _versions.Count > 0;
+        ApplyThemeToControl(_startButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
+    }
+
+    #endregion
+}
+
+public sealed partial class MainForm
+{
+    private readonly HolidayTreeButton _tree = new();
+    private readonly System.Windows.Forms.Timer _dateTimer = new();
+    private readonly System.Windows.Forms.Timer _animationTimer = new() { Interval = 15 };
+    private readonly Stopwatch _frameClock = new();
+    private enum Season { None, Festive, Spook }
+    private Season _season;
+    internal bool IsFestive => _season == Season.Festive;
+    internal event Action? SeasonChanged;
+    private Panel? _infoPanel;
+    private Label? _infoVersion;
+    private readonly SnowOverlay _mainSnow = new();
+    private SnowOverlay? _settingsSnow;
+
+    internal static bool IsFestiveDate(DateTime local) =>
+        local is { Month: 12, Day: >= 15 } or { Month: 1, Day: <= 7 };
+
+    private static bool IsSpookDate(DateTime local) =>
+        local is { Month: 10, Day: >= 3 } or { Month: 11, Day: <= 7 };
+
+    private void InitializeSeason()
+    {
+        DoubleBuffered = true;
+        _tree.Cursor = Cursors.Hand;
+        _tree.Click += (_, _) =>
+        {
+            if (!IsFestive || _infoPanel == null) return;
+            _tree.Shake();
+            UpdateAnimationTimer();
+        };
+        _mainSnow.AttachTo(this);
+        _animationTimer.Tick += (_, _) => AdvanceSnowFrame();
+        _dateTimer.Tick += RefreshSeasonFromClock;
+        Activated += RefreshSeasonFromClock;
+        Resize += (_, _) => UpdateAnimationTimer();
+        RefreshSeason(DateTime.Now);
+        _dateTimer.Start();
+    }
+
+    private void RefreshSeasonFromClock(object? sender, EventArgs e) => RefreshSeason(DateTime.Now);
+
+    private void RefreshSeason(DateTime now)
+    {
+        _dateTimer.Interval = Math.Max(1000, (int)(now.Date.AddDays(1) - now).TotalMilliseconds + 100);
+        Season season = IsFestiveDate(now) ? Season.Festive :
+            IsSpookDate(now) ? Season.Spook : Season.None;
+        if (season == _season) return;
+        _season = season;
+        _tree.Settle();
+        UpdateSeasonControls();
+        SeasonChanged?.Invoke();
+    }
+
+    private void UpdateSeasonControls()
+    {
+        _tree.Visible = IsFestive;
+        if (_infoVersion != null) _infoVersion.Text = InfoVersionText;
+        bool showSnow = IsFestive && _userSettings.ShowSeasonalSnow;
+        _mainSnow.Visible = showSnow;
+        if (_settingsSnow != null) _settingsSnow.Visible = showSnow;
+        UpdateAnimationTimer();
+    }
+
+    internal string InfoVersionText => $"EternalDownpatcher {AppVersion}" + (_season switch
+    {
+        Season.Spook => " (I will eat you)",
+        Season.Festive => " (festive!)",
+        _ => ""
+    });
+
+    internal void AttachSettingsSnow(Form settings)
+    {
+        var layer = new SnowOverlay();
+        layer.AttachTo(settings);
+        layer.Visible = IsFestive && _userSettings.ShowSeasonalSnow;
+        _settingsSnow = layer;
+        layer.Disposed += (_, _) =>
+        {
+            if (_settingsSnow == layer) _settingsSnow = null;
+        };
+    }
+
+    internal void AttachSeason(Panel panel, Label version, string language)
+    {
+        _infoPanel = panel;
+        _infoVersion = version;
+        version.Text = InfoVersionText;
+        _tree.Visible = IsFestive;
+        SetButtonHint(_tree, T(language, "ShakeTree"));
+        _tree.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        panel.Controls.Add(_tree);
+        Size size = panel.LogicalToDeviceUnits(new Size(56, 60));
+        int inset = panel.LogicalToDeviceUnits(8);
+        _tree.SetBounds(panel.ClientSize.Width - size.Width - inset, panel.ClientSize.Height - size.Height - inset,
+            size.Width, size.Height);
+        _tree.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+        _tree.BringToFront();
+    }
+
+    internal void DetachSeason(Panel panel)
+    {
+        if (_infoPanel != panel) return;
+        panel.Controls.Remove(_tree);
+        _tree.Settle();
+        _infoPanel = null;
+        _infoVersion = null;
+        UpdateAnimationTimer();
+        panel.Invalidate();
+    }
+
+    private void UpdateAnimationTimer()
+    {
+        bool animate = IsFestive && WindowState != FormWindowState.Minimized && (_userSettings.ShowSeasonalSnow || _tree.Moving);
+        if (animate && !_animationTimer.Enabled) _frameClock.Restart();
+        _animationTimer.Enabled = animate;
+    }
+
+    private void AdvanceSnowFrame()
+    {
+        double seconds = Math.Min(_frameClock.Elapsed.TotalSeconds, 0.05);
+        _frameClock.Restart();
+        if (_tree.Moving)
+        {
+            _tree.Advance(seconds);
+            if (!_tree.Moving) UpdateAnimationTimer();
+        }
+        if (!_userSettings.ShowSeasonalSnow) return;
+        _mainSnow.Advance(seconds);
+        _settingsSnow?.Advance(seconds);
+    }
+
+    internal static Bitmap LoadUiBitmap(string fileName)
+    {
+        using var stream = typeof(MainForm).Assembly.GetManifestResourceStream("EternalDownpatcher.assets." + fileName)
+            ?? throw new InvalidOperationException($"Missing UI image resource: {fileName}");
+        using var source = new Bitmap(stream);
+        return new Bitmap(source);
+    }
+
+    private sealed class HolidayTreeButton : Button
+    {
+        private readonly Bitmap _sprite = LoadUiBitmap("holiday-tree.png");
+        private double _angle, _velocity;
+        internal bool Moving => _angle != 0 || _velocity != 0;
+
+        internal void Shake() => _velocity = Math.Clamp(_velocity + (_angle > 0 ? -170 : 170), -240, 240);
+
+        internal void Advance(double seconds)
+        {
+            _velocity -= (180 * _angle + 9 * _velocity) * seconds;
+            _angle += _velocity * seconds;
+            if (Math.Abs(_angle) < 0.15 && Math.Abs(_velocity) < 1.5) Settle();
+            else Invalidate();
+        }
+
+        internal void Settle()
+        {
+            _angle = _velocity = 0;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Color surface = Parent?.BackColor ?? BackColor;
+            Color ink = Parent?.ForeColor ?? ForeColor;
+            ActionButton.PaintSurface(e.Graphics, this, surface, surface, Focused && ShowFocusCues ? ink : Color.Empty);
+            float scale = Math.Min(ClientSize.Width / 27f, (ClientSize.Height - 4) / (float)_sprite.Height);
+            var state = e.Graphics.Save();
+            e.Graphics.TranslateTransform(ClientSize.Width / 2f, ClientSize.Height - 2);
+            e.Graphics.RotateTransform((float)_angle);
+            e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            e.Graphics.DrawImage(_sprite, -_sprite.Width * scale / 2, -_sprite.Height * scale, _sprite.Width * scale, _sprite.Height * scale);
+            e.Graphics.Restore(state);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _sprite.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+}
+
+internal sealed class SnowOverlay : Control
+{
+    private const int Layered = 0x80000, MouseTransparent = 0x20, NoActivate = 0x08000000;
+    private readonly record struct Flake(double X, double Y, float Speed, float Diameter, int Layer);
+    private Flake[]? _flakes;
+    private Bitmap[]? _sprites;
+    private bool _lightBackground;
+    private LayeredSnowSurface? _surface;
+    private double _time;
+
+    internal SnowOverlay()
+    {
+        SetStyle(ControlStyles.Selectable, false);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
+        TabStop = false;
+        Visible = false;
+        AccessibleRole = AccessibleRole.None;
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            parameters.ExStyle |= Layered | MouseTransparent | NoActivate;
+            return parameters;
+        }
+    }
+
+    internal void AttachTo(Form window)
+    {
+        Bounds = window.ClientRectangle;
+        Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        window.Controls.Add(this);
+        BringToFront();
+    }
+
+    internal void Advance(double seconds)
+    {
+        if (!Visible) return;
+        _time += seconds;
+        RenderFrame();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        // Windows retains the per-pixel layer between animation frames.
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible) RenderFrame();
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (Visible) RenderFrame();
+    }
+
+    private void RenderFrame()
+    {
+        if (!IsHandleCreated || !Visible || Disposing || IsDisposed || Parent is null || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+        if (_surface?.Size != ClientSize)
+        {
+            _surface?.Dispose();
+            _surface = LayeredSnowSurface.TryCreate(ClientSize);
+        }
+        if (_surface is null) return;
+
+        var g = _surface.Graphics;
+        g.Clear(Color.Transparent);
+        DrawSnow(g, ClientSize, DeviceDpi / 96f, Parent.BackColor.GetBrightness() >= .5f);
+        _surface.Present(Handle);
+    }
+
+    private void DrawSnow(Graphics g, Size size, float scale, bool lightBackground)
+    {
+        if (_sprites is null || _lightBackground != lightBackground)
+        {
+            DisposeSprites();
+            _lightBackground = lightBackground;
+            _sprites = [DrawSprite(0, lightBackground), DrawSprite(1, lightBackground), DrawSprite(2, lightBackground)];
+        }
+        _flakes ??= Enumerable.Range(0, 240).Select(_ => CreateFlake(Random.Shared)).ToArray();
+        float width = size.Width / scale, height = size.Height / scale;
+        int count = Math.Clamp((int)(width * height / 2625), 1, _flakes.Length);
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        for (int i = 0; i < count; i++)
+        {
+            var flake = _flakes[i];
+            float diameter = flake.Diameter;
+            double x = flake.X * width - diameter / 2;
+            double y = Wrap(flake.Y * (height + diameter) + _time * flake.Speed, height + diameter) - diameter;
+            g.DrawImage(_sprites[flake.Layer], new RectangleF((float)x * scale, (float)y * scale, diameter * scale, diameter * scale));
+        }
+    }
+
+    private static double Wrap(double position, double span) => position - Math.Floor(position / span) * span;
+
+    private static Flake CreateFlake(Random random)
+    {
+        int roll = random.Next(100);
+        int layer = roll < 52 ? 0 : roll < 87 ? 1 : 2;
+        float diameter = (layer switch { 0 => 3.8f, 1 => 6.4f, _ => 14f }) * (.8f + .45f * random.NextSingle());
+        float speed = (4.5f + 2.75f * layer + 2f * random.NextSingle()) * 1.1f;
+        return new(random.NextDouble(), random.NextDouble(), speed, diameter, layer);
+    }
+
+    private static Bitmap DrawSprite(int layer, bool light)
+    {
+        const int size = 32;
+        var sprite = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+        Color tint = light ? Color.FromArgb(102, 139, 173) : layer == 0 ? Color.FromArgb(179, 205, 231) : Color.FromArgb(231, 240, 249);
+        int opacity = layer switch { 0 => 115, 1 => 157, _ => 119 };
+        for (int y = 0; y < size; y++)
+        {
+            double v = (y + .5) * 2 / size - 1;
+            for (int x = 0; x < size; x++)
+            {
+                double u = (x + .5) * 2 / size - 1;
+                double radius = u * u * 1.3 + v * v;
+                double falloff = Math.Max(0, 1 - radius);
+                // A faint outer edge and a denser centre stay soft over both text and empty space.
+                int alpha = (int)Math.Round(opacity * falloff * falloff * (.65 + .35 * falloff));
+                sprite.SetPixel(x, y, Color.FromArgb(alpha, tint));
+            }
+        }
+        return sprite;
+    }
+
+    private void DisposeSprites()
+    {
+        if (_sprites is null) return;
+        foreach (var sprite in _sprites) sprite.Dispose();
+        _sprites = null;
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        _surface?.Dispose();
+        _surface = null;
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) DisposeSprites();
+        base.Dispose(disposing);
+    }
+}
+
+//GDI+ draws directly into the same premultiplied brga pixels that Windows composites
+internal sealed class LayeredSnowSurface : IDisposable
+{
+    private readonly IntPtr _dc;
+    private readonly IntPtr _dib;
+    private readonly IntPtr _previousBitmap;
+    private readonly Bitmap _pixels;
+    internal Graphics Graphics { get; }
+    internal Size Size { get; }
+
+    private LayeredSnowSurface(Size size, IntPtr dc, IntPtr dib, IntPtr previousBitmap, IntPtr bits)
+    {
+        Size = size;
+        _dc = dc;
+        _dib = dib;
+        _previousBitmap = previousBitmap;
+        _pixels = new Bitmap(size.Width, size.Height, checked(size.Width * 4), PixelFormat.Format32bppPArgb, bits);
+        try { Graphics = Graphics.FromImage(_pixels); }
+        catch { _pixels.Dispose(); throw; }
+        Graphics.PageUnit = GraphicsUnit.Pixel;
+    }
+
+    internal static LayeredSnowSurface? TryCreate(Size size)
+    {
+        IntPtr dc = CreateCompatibleDC(IntPtr.Zero);
+        if (dc == IntPtr.Zero) return null;
+        var header = new BitmapHeader
+        {
+            Size = (uint)Marshal.SizeOf<BitmapHeader>(), Width = size.Width, Height = -size.Height,
+            Planes = 1, BitCount = 32
+        };
+        IntPtr dib = CreateDIBSection(dc, ref header, 0, out var bits, IntPtr.Zero, 0);
+        IntPtr previous = dib == IntPtr.Zero ? IntPtr.Zero : SelectObject(dc, dib);
+        if (previous != IntPtr.Zero && previous != new IntPtr(-1))
+        {
+            try { return new LayeredSnowSurface(size, dc, dib, previous, bits); }
+            catch
+            {
+                SelectObject(dc, previous);
+                DeleteObject(dib);
+                DeleteDC(dc);
+                throw;
+            }
+        }
+        if (dib != IntPtr.Zero) DeleteObject(dib);
+        DeleteDC(dc);
+        return null;
+    }
+
+    internal bool Present(IntPtr window)
+    {
+        var size = Size;
+        var origin = Point.Empty;
+        var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = 1 };
+        Graphics.Flush(FlushIntention.Sync);
+        return UpdateLayeredWindow(window, IntPtr.Zero, IntPtr.Zero, ref size, _dc, ref origin, 0, ref blend, 2);
+    }
+
+    public void Dispose()
+    {
+        Graphics.Dispose();
+        _pixels.Dispose();
+        SelectObject(_dc, _previousBitmap);
+        DeleteObject(_dib);
+        DeleteDC(_dc);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapHeader
+    {
+        public uint Size;
+        public int Width, Height;
+        public ushort Planes, BitCount;
+        public uint Compression, SizeImage;
+        public int XPelsPerMeter, YPelsPerMeter;
+        public uint ColorsUsed, ColorsImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BlendFunction
+    {
+        public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat;
+    }
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapHeader header, uint usage, out IntPtr bits, IntPtr section, uint offset);
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr dc, IntPtr value);
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr value);
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr dc);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screenDC, IntPtr destination, ref Size size,
+        IntPtr sourceDC, ref Point source, uint colorKey, ref BlendFunction blend, uint flags);
+}
+
+internal enum ButtonTone { Secondary, Primary, Selected, Quiet, Danger }
+internal enum ButtonGlyph { None, Copy, Folder, OpenFolder }
+
+internal sealed class ActionButton : Button
+{
+    private bool _spaceDown;
+    private bool _hovered;
+    private readonly ButtonGlyph _glyph;
+
+    internal ActionButton(ButtonGlyph glyph = ButtonGlyph.None)
+    {
+        _glyph = glyph;
+        FlatStyle = FlatStyle.Flat;
+        UseVisualStyleBackColor = false;
+        Cursor = Cursors.Hand;
+        DoubleBuffered = true;
+    }
+
+    internal void SetTheme(MainForm.ThemePalette palette, ButtonTone tone = ButtonTone.Secondary)
+    {
+        Color blue = MainForm.LerpColor(palette.AccentColor, Color.FromArgb(51, 96, 168), 0.55);
+        BackColor = tone switch
+        {
+            ButtonTone.Primary => blue,
+            ButtonTone.Danger => Color.FromArgb(167, 55, 66),
+            ButtonTone.Selected => MainForm.LerpColor(palette.ButtonBack, palette.AccentColor, 0.24),
+            ButtonTone.Quiet => palette.FormBack,
+            _ => palette.ButtonBack
+        };
+        ForeColor = tone is ButtonTone.Primary or ButtonTone.Danger ? Color.White : palette.ButtonFore;
+        FlatAppearance.BorderColor = tone switch
+        {
+            ButtonTone.Quiet => BackColor,
+            ButtonTone.Selected => MainForm.LerpColor(BackColor, palette.AccentColor, 0.67),
+            _ => MainForm.LerpColor(BackColor, ForeColor, 0.16)
+        };
+        FlatAppearance.MouseOverBackColor = MainForm.LerpColor(BackColor, ForeColor, 0.10);
+        FlatAppearance.MouseDownBackColor = MainForm.LerpColor(BackColor, ForeColor, 0.18);
+        Invalidate();
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _hovered = true;
+        base.OnMouseEnter(e);
+        Invalidate();
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hovered = false;
+        base.OnMouseLeave(e);
+        Invalidate();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Space) _spaceDown = true;
+        base.OnKeyDown(e);
+        Invalidate();
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        _spaceDown = false;
+        base.OnKeyUp(e);
+        Invalidate();
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        _spaceDown = false;
+        base.OnLostFocus(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Color surface = Parent?.BackColor ?? BackColor;
+        Color fill = BackColor;
+        Color ink = ForeColor;
+        Color border = FlatAppearance.BorderColor;
+        if (!Enabled)
+        {
+            fill = MainForm.LerpColor(surface, fill, 0.48);
+            border = MainForm.LerpColor(surface, border, 0.45);
+            ink = MainForm.LerpColor(surface, ink, 0.55);
+        }
+        else if (_spaceDown || (_hovered && Capture && MouseButtons.HasFlag(MouseButtons.Left)))
+            fill = FlatAppearance.MouseDownBackColor;
+        else if (_hovered)
+            fill = FlatAppearance.MouseOverBackColor;
+
+        PaintSurface(e.Graphics, this, fill, border, Focused && ShowFocusCues ? ink : Color.Empty);
+        if (_glyph != ButtonGlyph.None)
+        {
+            PaintGlyph(e.Graphics, ink);
+            return;
+        }
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+        if (!UseMnemonic) flags |= TextFormatFlags.NoPrefix;
+        else if (!ShowKeyboardCues) flags |= TextFormatFlags.HidePrefix;
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ink, flags);
+    }
+
+    private void PaintGlyph(Graphics graphics, Color ink)
+    {
+        var state = graphics.Save();
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.TranslateTransform((Width - 1) / 2f, (Height - 1) / 2f);
+        float scale = DeviceDpi / 96f;
+        graphics.ScaleTransform(scale, scale);
+        using var pen = new Pen(ink, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        if (_glyph == ButtonGlyph.Copy)
+        {
+            graphics.DrawRoundedRectangle(pen, new RectangleF(-2.5f, -2.5f, 9, 10), new SizeF(2, 2));
+            graphics.DrawLines(pen, new PointF[] { new(-5, 4), new(-6, 4), new(-6, -6), new(2.5f, -6), new(2.5f, -5) });
+        }
+        else
+        {
+            PointF[] folder = [new(7, -1), new(7, -3.5f), new(-0.5f, -3.5f), new(-2.5f, -5.5f),
+                new(-7, -5.5f), new(-7, 5.5f), new(7, 5.5f)];
+            graphics.DrawLines(pen, folder);
+            if (_glyph == ButtonGlyph.Folder)
+                graphics.DrawLine(pen, 7, 5.5f, 7, -1);
+            else
+            {
+                graphics.DrawLine(pen, 0, 0.75f, 8, 0.75f);
+                graphics.DrawLines(pen, new PointF[] { new(5.5f, -1.75f), new(8, 0.75f), new(5.5f, 3.25f) });
+            }
+        }
+        graphics.Restore(state);
+    }
+
+    internal static void PaintSurface(Graphics graphics, Control control, Color fill, Color border, Color focus, int inset = 0)
+    {
+        graphics.Clear(control.Parent?.BackColor ?? control.BackColor);
+        float scale = control.DeviceDpi / 96f;
+        RectangleF bounds = new(scale / 2, scale / 2, control.Width - scale, control.Height - scale);
+        bounds.Inflate(-inset * scale, -inset * scale);
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        var state = graphics.Save();
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = new GraphicsPath();
+        SizeF radius = new(10 * scale, 10 * scale);
+        path.AddRoundedRectangle(bounds, radius);
+        using var brush = new SolidBrush(fill);
+        using var edge = new Pen(border, scale);
+        graphics.FillPath(brush, path);
+        graphics.DrawPath(edge, path);
+        if (!focus.IsEmpty && Math.Min(bounds.Width, bounds.Height) > 6 * scale)
+        {
+            bounds.Inflate(-2 * scale, -2 * scale);
+            path.Reset();
+            path.AddRoundedRectangle(bounds, new SizeF(6 * scale, 6 * scale));
+            using var ring = new Pen(focus, scale);
+            graphics.DrawPath(ring, path);
+        }
+        graphics.Restore(state);
+    }
+}
+
+internal sealed class InputFrame : Panel
+{
+    private readonly TextBox _editor;
+    private readonly Label _label;
+    private MainForm.ThemePalette _palette;
+    private bool _hovered;
+
+    internal InputFrame(TextBox editor, Label label)
+    {
+        _editor = editor;
+        _label = label;
+        Bounds = editor.Bounds;
+        TabStop = false;
+        DoubleBuffered = true;
+        Cursor = Cursors.IBeam;
+
+        editor.BorderStyle = BorderStyle.None;
+        editor.AutoSize = false;
+        editor.AccessibleName = label.Text;
+        label.TextChanged += UpdateAccessibleName;
+        editor.GotFocus += Repaint;
+        editor.LostFocus += Repaint;
+        editor.EnabledChanged += UpdateColors;
+        editor.ReadOnlyChanged += UpdateColors;
+        MouseEnter += EnterField;
+        editor.MouseEnter += EnterField;
+        MouseLeave += LeaveField;
+        editor.MouseLeave += LeaveField;
+        Controls.Add(editor);
+    }
+
+    internal void SetTheme(MainForm.ThemePalette palette)
+    {
+        _palette = palette;
+        UpdateColors(this, EventArgs.Empty);
+    }
+
+    private void UpdateColors(object? sender, EventArgs e)
+    {
+        _editor.BackColor = _editor.Enabled && !_editor.ReadOnly ? _palette.InputBack :
+            MainForm.LerpColor(_palette.InputBack, _palette.FormBack, 0.5);
+        _editor.ForeColor = _editor.Enabled ? _palette.InputFore : _palette.MutedTextColor;
+        Invalidate();
+    }
+
+    private void UpdateAccessibleName(object? sender, EventArgs e) => _editor.AccessibleName = _label.Text;
+    private void Repaint(object? sender, EventArgs e) => Invalidate();
+    private void EnterField(object? sender, EventArgs e) { _hovered = true; Invalidate(); }
+    private void LeaveField(object? sender, EventArgs e) { _hovered = false; Invalidate(); }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (Controls.Count == 0) return;
+        int inset = LogicalToDeviceUnits(6);
+        int height = Math.Min(_editor.PreferredHeight, ClientSize.Height);
+        _editor.SetBounds(inset, (ClientSize.Height - height) / 2, Math.Max(0, ClientSize.Width - 2 * inset), height);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left && _editor.CanFocus) _editor.Focus();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Color fill = _editor.BackColor;
+        Color border = MainForm.LerpColor(fill, _palette.InputBorder, _editor.Enabled ? 0.78 : 0.42);
+        if (_editor.Focused) border = _palette.AccentColor;
+        else if (_hovered && _editor.Enabled) border = MainForm.LerpColor(border, _palette.AccentColor, 0.5);
+        ActionButton.PaintSurface(e.Graphics, this, fill, border, Color.Empty);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _label.TextChanged -= UpdateAccessibleName;
+        base.Dispose(disposing);
+    }
+}
