@@ -191,6 +191,8 @@ public sealed partial class MainForm : Form
         _userSettings.CreateBackup = settingsForm.CreateBackup;
         _userSettings.ShowSeasonalSnow = settingsForm.ShowSeasonalSnow;
         _userSettings.ReuseGameFiles = settingsForm.ReuseGameFiles;
+        _userSettings.SearchAllLocalDrives = settingsForm.SearchAllLocalDrives;
+        _userSettings.ExcludedDrives = settingsForm.ExcludedDrives;
         _userSettings.RememberGameFolder = settingsForm.RememberGameFolder;
         _userSettings.GameFolder = settingsForm.RememberGameFolder ? _doomRootFolder ?? _userSettings.GameFolder : "";
         _userSettings.KnownGameFolders = settingsForm.RememberGameFolder ? KnownFolders() : [];

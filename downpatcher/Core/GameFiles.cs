@@ -309,7 +309,8 @@ internal static class DownloadedPayload
     }
 
     internal static async Task<(HashSet<string> Paths, long Bytes)> ReuseFromCopiesAsync(IEnumerable<string> sources,
-        string output, ManifestFile[] targets, CancellationToken token, Action<LocalFileProgress>? progress = null, bool reuseDestination = false)
+        string output, ManifestFile[] targets, CancellationToken token, Action<LocalFileProgress>? progress = null, bool reuseDestination = false,
+        IEnumerable<string>? searchRoots = null, Action<string>? scanningDrive = null, bool inPlace = false)
     {
         var reused = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long bytes = 0;
@@ -332,8 +333,97 @@ internal static class DownloadedPayload
             reused.UnionWith(result.Paths);
             bytes += result.Bytes;
         }
+        if (searchRoots is not null && reused.Count < targets.Length)
+        {
+            // In-place patches can read loose files and old backups inside the game directory.
+            string excludedFolder = inPlace ? Path.Combine(output, ".DepotDownloader") : output;
+            bytes += await SearchDrivesAsync(searchRoots, excludedFolder, output, targets, reused, reuseDestination,
+                progress, scanningDrive, token).ConfigureAwait(false);
+        }
         token.ThrowIfCancellationRequested();
         return (reused, bytes);
+    }
+
+    private static async Task<long> SearchDrivesAsync(IEnumerable<string> roots, string excludedFolder, string output,
+        ManifestFile[] targets, HashSet<string> reused, bool reuseDestination, Action<LocalFileProgress>? progress,
+        Action<string>? scanningDrive, CancellationToken token)
+    {
+        long bytes = 0;
+        // Different target paths can have identical content. Hash each candidate only once.
+        var pending = targets.Where(file => !reused.Contains(file.Path))
+            .GroupBy(file => file.Size).ToDictionary(group => group.Key, group => group.GroupBy(file => file.Sha1, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(matches => matches.Key, matches => matches.ToArray(), StringComparer.OrdinalIgnoreCase));
+        byte[] buffer = new byte[256 * 1024];
+        foreach (string root in roots)
+        {
+            token.ThrowIfCancellationRequested();
+            if (PathSafety.Contains(excludedFolder, root)) continue;
+            DriveCandidates candidates;
+            try
+            {
+                PathSafety.RejectLinks(root);
+                candidates = new DriveCandidates(root, excludedFolder, pending.Keys, token);
+            }
+            catch (Exception error) when (IsSourceError(error)) { continue; }
+            using (candidates)
+            {
+                scanningDrive?.Invoke(root);
+                while (candidates.MoveNext())
+                {
+                    var (path, size) = candidates.Current;
+                    try { PathSafety.RejectLinks(path); }
+                    catch (Exception error) when (IsSourceError(error)) { continue; }
+                    using var input = OpenCandidate(path, size, buffer.Length);
+                    if (input is null) continue;
+                    string? hash = await HashCandidateAsync(input, buffer, token, null, "").ConfigureAwait(false);
+                    if (hash is null) continue;
+                    var bucket = pending[size];
+                    if (!bucket.TryGetValue(hash, out var matches)) continue;
+                    foreach (var file in matches)
+                    {
+                        if (reused.Contains(file.Path)) continue;
+                        if (!await CopyVerifiedAsync(input, output, file, buffer, token, progress, reuseDestination).ConfigureAwait(false)) continue;
+                        reused.Add(file.Path);
+                        bytes += file.Size;
+                    }
+                    if (matches.All(file => reused.Contains(file.Path))) bucket.Remove(hash);
+                    if (reused.Count == targets.Length) return bytes;
+                    if (bucket.Count == 0) pending.Remove(size);
+                }
+            }
+        }
+        return bytes;
+    }
+
+internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? excludedDrives = null)
+{
+    var excluded = (excludedDrives ?? [])
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    return DriveInfo.GetDrives()
+        .Where(drive => (drive.DriveType is DriveType.Fixed or DriveType.Removable) && drive.IsReady)
+        .Select(drive => drive.RootDirectory.FullName)
+        .Where(root => !excluded.Contains(root));
+}
+
+    private sealed class DriveCandidates(string root, string excludedFolder, ICollection<long> sizes, CancellationToken token)
+        : FileSystemEnumerator<(string Path, long Size)>(root, new EnumerationOptions
+            { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Offline })
+    {
+        private readonly string _excluded = Path.TrimEndingDirectorySeparator(Path.GetFullPath(excludedFolder));
+        protected override bool ShouldRecurseIntoEntry(ref FileSystemEntry entry)
+        {
+            token.ThrowIfCancellationRequested();
+            return !entry.FileName.Equals(Path.GetFileName(_excluded), StringComparison.OrdinalIgnoreCase) ||
+                !entry.ToFullPath().Equals(_excluded, StringComparison.OrdinalIgnoreCase);
+        }
+        protected override bool ShouldIncludeEntry(ref FileSystemEntry entry)
+        {
+            token.ThrowIfCancellationRequested();
+            return !entry.IsDirectory && sizes.Contains(entry.Length);
+        }
+        protected override (string, long) TransformEntry(ref FileSystemEntry entry) => (entry.ToFullPath(), entry.Length);
+        protected override bool ContinueOnError(int error) => true; // An inaccessible or disconnected source is optional.
     }
 
     internal static bool Matches(string path, ManifestFile expected, CancellationToken token, Action<LocalFileProgress>? progress = null)

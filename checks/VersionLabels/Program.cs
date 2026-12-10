@@ -141,6 +141,7 @@ internal static class Checks
         CheckLibraryDiscovery(scratch);
         CheckUpdateDialog();
         CheckLateAppUpdateCancellation();
+        Task.Run(() => CheckDriveReuseAsync(scratch)).GetAwaiter().GetResult();
         CheckUpdatePreviews();
         CheckUpdateButton(scratch);
         Task.Run(() => AppUpdateChecks.RunAsync(scratch)).GetAwaiter().GetResult();
@@ -277,6 +278,51 @@ internal static class Checks
         var last = (Task)Call(form, "SelectInstallationAsync", other, true)!;
         WaitForUiTask(Task.WhenAll(first, last));
         Assert(Field<string>(form, "_doomRootFolder") == other, "Stale inspection replaced the latest selected folder");
+        string legacyPath = Path.Combine(scratch, "legacy-reuse.json");
+        File.WriteAllText(legacyPath, """{"ReuseGameFiles":true}""");
+        var legacy = UserSettingsStore.Load(legacyPath);
+        Assert(legacy.ReuseGameFiles && !legacy.SearchAllLocalDrives, "An older profile opted into drive search");
+        using var dialog = new SettingsForm(prefs);
+        var driveSearch = Field<CheckBox>(dialog, "_searchAllLocalDrives");
+        Assert(driveSearch.Enabled && !driveSearch.Checked, "Drive search should be optional on a fresh profile");
+        driveSearch.Checked = true;
+        var excludedList = Field<CheckedListBox>(dialog, "_excludedDrivesList");
+        string drive = DownloadedPayload.LocalDriveRoots().First();
+        excludedList.SetItemChecked(excludedList.Items.IndexOf(drive), true);
+        Assert(prefs.ExcludedDrives.Length == 0, "Editing a drive exclusion changed settings before OK");
+        Assert(!prefs.SearchAllLocalDrives, "Drive search was applied before confirmation");
+        Assert(Field<Button>(dialog, "_downpatchTabButton").Text == "Файлы игры", "Missing localized Game Files tab");
+        Assert(Field<Button>(form, "_selectGameFolderButton").Enabled, "The local source picker was disabled in standalone mode");
+        var remember = Field<CheckBox>(dialog, "_rememberGameFolder");
+        Assert(!remember.Checked && !new UserSettings().RememberGameFolder, "Remember game folder should default to off");
+        remember.Checked = true;
+        Field<CheckBox>(dialog, "_reuseGameFiles").Checked = false;
+        Call(dialog, "ShowLanguagePage");
+        Call(dialog, "ShowDownpatchPage");
+        Assert(!driveSearch.Enabled && driveSearch.Checked, "Turning off reuse or switching tabs lost the drive-search preference");
+        Assert(prefs.ReuseGameFiles, "Editing the dialog applied preferences before OK");
+        Call(form, "ApplySettings", dialog);
+        var restored = UserSettingsStore.Load(path);
+        Assert(restored.SearchAllLocalDrives, "Drive-search preference did not persist");
+        using var reopened = new SettingsForm(restored);
+        Field<CheckBox>(reopened, "_reuseGameFiles").Checked = true;
+        Assert(reopened.ExcludedDrives.Contains(drive) && !DownloadedPayload.LocalDriveRoots(restored.ExcludedDrives).Contains(drive),
+            "Reopening settings lost the exclusion or the scanner still included the drive");
+        Field<CheckedListBox>(reopened, "_excludedDrivesList").SetItemChecked(
+            Field<CheckedListBox>(reopened, "_excludedDrivesList").Items.IndexOf(drive), false);
+        Assert(reopened.SearchAllLocalDrives && Field<CheckBox>(reopened, "_searchAllLocalDrives").Enabled, "Re-enabling reuse did not restore drive search");
+        Assert(!restored.ReuseGameFiles && restored.RememberGameFolder && restored.GameFolder == other, "The selected folder was not saved on OK");
+        using var next = new MainForm(restored, s => UserSettingsStore.Save(s, path));
+        WaitForUiTask((Task)Call(next, "DiscoverAtStartupAsync")!);
+        Assert(Field<string?>(next, "_doomRootFolder") == other, "Startup did not restore the explicitly saved folder");
+        Field<CheckBox>(reopened, "_rememberGameFolder").Checked = false;
+        Call(next, "ApplySettings", reopened);
+        var cleared = UserSettingsStore.Load(path);
+        Assert(cleared.ExcludedDrives.Length == 0 && DownloadedPayload.LocalDriveRoots(cleared.ExcludedDrives).Contains(drive),
+            "Removing a drive exclusion did not restore it to the scan");
+        Assert(!cleared.RememberGameFolder && cleared.GameFolder == "" && cleared.KnownGameFolders.Length == 0,
+            "Turning off Remember game folder did not clear the stored folders");
+        Assert(!Field<Button>(form, "_selectGameFolderButton").Enabled, "Source picker stayed enabled with reuse disabled");
     }
 
     private static void CheckUpdateDialog()
@@ -436,6 +482,57 @@ internal static class Checks
         Call(fresh, "SetRunningState", false);
         Until(() => downloads == 3 && freshButton.Enabled);
         Assert(queries == 4 && !sawConfirmation, "A fresh click failed to check and install in one action");
+    }
+
+    private static async Task CheckDriveReuseAsync(string scratch)
+    {
+        static ManifestFile Entry(string name, byte[] bytes) =>
+            new(name, bytes.Length, Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(bytes)));
+        string root = Directory.CreateDirectory(Path.Combine(scratch, "drive")).FullName;
+        string donor = Directory.CreateDirectory(Path.Combine(root, "unrelated", "nested")).FullName;
+        string output = Directory.CreateDirectory(Path.Combine(root, "output")).FullName;
+        byte[] wanted = [1, 2, 3], other = [3, 2, 1], missing = [3, 3, 3];
+        File.WriteAllBytes(Path.Combine(donor, "renamed.bak"), wanted);
+        File.WriteAllBytes(Path.Combine(donor, "another.bin"), other);
+        File.WriteAllBytes(Path.Combine(output, "only-here"), missing);
+        File.WriteAllBytes(Path.Combine(output, "replace.bin"), [0]);
+        ManifestFile[] targets = [Entry("maps/a", wanted), Entry("maps/b", wanted), Entry("replace.bin", other), Entry("from-steam", missing)];
+        var copied = await DownloadedPayload.ReuseFromCopiesAsync([], output, targets, default, reuseDestination: true,
+            searchRoots: [Path.Combine(root, "disconnected"), root]);
+        Assert(copied.Paths.SetEquals(["maps/a", "maps/b", "replace.bin"]) && copied.Bytes == 9,
+            "Drive reuse must match content across arbitrary folders and exclude its own output");
+        foreach (var target in targets[..3])
+            Assert(DownloadedPayload.Matches(Path.Combine(output, target.Path), target, default), "Wrong local content for " + target.Path);
+        Assert(!File.Exists(Path.Combine(output, "from-steam")), "Equal size alone must not replace a Steam file");
+        bool scanned = false;
+        var resumed = await DownloadedPayload.ReuseFromCopiesAsync([], output, targets[..3], default, reuseDestination: true,
+            searchRoots: [root], scanningDrive: _ => scanned = true);
+        Assert(!scanned && resumed.Paths.Count == 3, "Completed downloads should skip disk search");
+        string installed = Directory.CreateDirectory(Path.Combine(scratch, "in-place")).FullName;
+        string backup = Directory.CreateDirectory(Path.Combine(installed, "old backup")).FullName;
+        string metadata = Directory.CreateDirectory(Path.Combine(installed, ".DepotDownloader")).FullName;
+        File.WriteAllBytes(Path.Combine(backup, "renamed"), wanted);
+        File.WriteAllBytes(Path.Combine(metadata, "state"), missing);
+        var patched = await DownloadedPayload.ReuseFromCopiesAsync([], installed, [targets[0], targets[3]], default,
+            reuseDestination: true, searchRoots: [installed], inPlace: true);
+        Assert(patched.Paths.SetEquals(["maps/a"]) && File.ReadAllBytes(Path.Combine(backup, "renamed")).SequenceEqual(wanted),
+            "In-place downpatch must reuse its backups while skipping downloader metadata");
+        string fresh = Directory.CreateDirectory(Path.Combine(scratch, "fresh-reuse")).FullName;
+        var complete = await DownloadedPayload.ReuseFromCopiesAsync([], fresh, targets[..1], default,
+            searchRoots: [root, root], scanningDrive: _ => { Assert(!scanned, "Search continued after all files matched"); scanned = true; });
+        Assert(scanned && complete.Paths.Count == 1, "Standalone search failed without a known installation");
+
+        using var stop = new CancellationTokenSource();
+        string interrupted = Directory.CreateDirectory(Path.Combine(scratch, "cancel-drive-reuse")).FullName;
+        try
+        {
+            await DownloadedPayload.ReuseFromCopiesAsync([], interrupted, targets[..1], stop.Token,
+                progress: update => { if (update.Copying) stop.Cancel(); }, searchRoots: [root]);
+            throw new Exception("Disk search ignored cancellation");
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Assert(!File.Exists(Path.Combine(interrupted, "maps/a")) && !File.Exists(Path.Combine(interrupted, ".DepotDownloader/reuse.tmp")),
+            "Cancelled disk reuse left a partial copy");
     }
 
     private static void CheckUpdatePreviews()

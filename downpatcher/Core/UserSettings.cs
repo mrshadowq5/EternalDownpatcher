@@ -10,6 +10,8 @@ public sealed class UserSettings
 {
     public bool CreateBackup { get; set; } = true;
     public bool ReuseGameFiles { get; set; } = true;
+    public bool SearchAllLocalDrives { get; set; }
+    public string[] ExcludedDrives { get; set; } = []; //add an option to exclude useless drives
     public bool RememberGameFolder { get; set; }
     public string GameFolder { get; set; } = "";
     public string[] KnownGameFolders { get; set; } = [];

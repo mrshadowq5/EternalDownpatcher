@@ -253,6 +253,16 @@ public sealed class SettingsForm : Form
         internal ContentPanel() => DoubleBuffered = true;
     }
 
+    private readonly FlatCheckedListBox _excludedDrivesList = new()
+    {
+        CheckOnClick = true,
+        IntegralHeight = false,
+        Height = 80,
+        Anchor = AnchorStyles.Left | AnchorStyles.Right
+    };
+
+    public string[] ExcludedDrives =>
+        _excludedDrivesList.CheckedItems.Cast<string>().ToArray();
 
     private readonly Panel _contentPanel = new ContentPanel();
     private readonly TableLayoutPanel _rows = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, ColumnCount = 1 };
@@ -266,10 +276,12 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _createBackupCheckBox = new();
     private readonly CheckBox _reuseGameFiles = new();
     private readonly CheckBox _rememberGameFolder = new();
+    private readonly CheckBox _searchAllLocalDrives = new();
     private readonly CheckBox _festiveSnow = new() { Name = "festiveSnow" };
     internal bool ShowSeasonalSnow => _festiveSnow.Checked;
     public bool ReuseGameFiles => _reuseGameFiles.Checked;
     public bool RememberGameFolder => _rememberGameFolder.Checked;
+    public bool SearchAllLocalDrives => _searchAllLocalDrives.Checked;
     private readonly ActionButton _okButton = new();
     private readonly ActionButton _cancelButton = new();
 
@@ -292,8 +304,8 @@ public sealed class SettingsForm : Form
 
     internal SettingsForm(UserSettings settings, MainForm? seasonOwner)
     {
-        _pageInputs = [_languageComboBox, _createBackupCheckBox, _reuseGameFiles,
-    _rememberGameFolder, _rememberAccountCheckBox, _festiveSnow];
+        _pageInputs = [_languageComboBox, _createBackupCheckBox, _reuseGameFiles, _searchAllLocalDrives,
+    _rememberGameFolder, _rememberAccountCheckBox, _festiveSnow, _excludedDrivesList];
         _seasonOwner = seasonOwner;
         _darkMode = settings.DarkMode;
         _festiveSnow.Checked = settings.ShowSeasonalSnow;
@@ -310,6 +322,28 @@ public sealed class SettingsForm : Form
         CreateBackup = settings.CreateBackup;
         _reuseGameFiles.Checked = settings.ReuseGameFiles;
         _rememberGameFolder.Checked = settings.RememberGameFolder;
+        _searchAllLocalDrives.Checked = settings.SearchAllLocalDrives;
+        var excluded = (settings.ExcludedDrives ?? [])
+    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        void UpdateDriveList()
+        {
+            _excludedDrivesList.Enabled =
+                _reuseGameFiles.Checked && _searchAllLocalDrives.Checked;
+        }
+
+        _reuseGameFiles.CheckedChanged += (_, _) => UpdateDriveList();
+        _searchAllLocalDrives.CheckedChanged += (_, _) => UpdateDriveList();
+
+        UpdateDriveList();
+
+        foreach (string drive in DownloadedPayload.LocalDriveRoots()
+            .Concat(excluded)
+            .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            _excludedDrivesList.Items.Add(drive, excluded.Contains(drive));
+        }
+        _searchAllLocalDrives.Enabled = _reuseGameFiles.Checked;
+        _reuseGameFiles.CheckedChanged += (_, _) => _searchAllLocalDrives.Enabled = _reuseGameFiles.Checked;
         SelectedLanguage = string.IsNullOrWhiteSpace(settings.Language)
             ? "en"
             : settings.Language;
@@ -348,6 +382,9 @@ public sealed class SettingsForm : Form
 
     private void BuildInterface()
     {
+        _excludedDrivesList.BackColor = _input;
+        _excludedDrivesList.ForeColor = _text;
+        _excludedDrivesList.BorderStyle = BorderStyle.FixedSingle;
 
         BackColor = _back;
         ForeColor = _text;
@@ -533,6 +570,11 @@ public sealed class SettingsForm : Form
         _reuseGameFiles.Text = T("ReuseGameFiles");
         AddRow(_reuseGameFiles);
         AddOptionNote(_reuseGameFiles, T("ReuseNote"));
+        _searchAllLocalDrives.Text = T("SearchAllLocalDrives");
+        AddRow(_searchAllLocalDrives, indent: 20);
+
+        AddRow(PageLabel(T("ExcludedDrives")), gap: 3, indent: 40);
+        AddRow(_excludedDrivesList, gap: 5, indent: 40);
 
         _rememberGameFolder.Text = T("RememberGameFolder");
         AddRow(_rememberGameFolder);

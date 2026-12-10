@@ -484,7 +484,7 @@ public sealed partial class MainForm : Form
                         targets = targets.Where(file => needed.Contains(file.Path)).ToArray();
                     }
                     var reused = await ReuseLocalFilesAsync(sources, folder, targets, token,
-                        reuseDestination: directUpdate || upgrade || reuseExistingOutput);
+                        reuseDestination: directUpdate || upgrade || reuseExistingOutput, searchDrives: _userSettings.SearchAllLocalDrives && !upgrade, inPlace: directUpdate);
                     WriteLog(LF("ReusedCount", reused.Paths.Count, reused.Bytes / 1_000_000_000d));
                     var missing = targets.Where(file => !reused.Paths.Contains(file.Path)).ToArray();
                     WriteLog(LF("RemainingAfterReuse", missing.Length, missing.Sum(file => file.Size) / 1_000_000_000d));
@@ -616,7 +616,7 @@ public sealed partial class MainForm : Form
     }
 
     private async Task<(HashSet<string> Paths, long Bytes)> ReuseLocalFilesAsync(IEnumerable<string> sources, string folder,
-        ManifestFile[] targets, CancellationToken token, bool reuseDestination)
+        ManifestFile[] targets, CancellationToken token, bool reuseDestination, bool searchDrives, bool inPlace)
     {
         _gameFolderStatusLabel.Text = L("CheckingLocalFiles");
         WriteLog(_gameFolderStatusLabel.Text);
@@ -645,10 +645,16 @@ public sealed partial class MainForm : Form
         }
 
         string[] paths = sources.ToArray();
+        IProgress<string> driveProgress = new Progress<string>(root =>
+        {
+            if (!active || token.IsCancellationRequested || Disposing || IsDisposed) return;
+            _gameFolderStatusLabel.Text = LF("SearchingDrive", root);
+            WriteLog(_gameFolderStatusLabel.Text);
+        });
         try
         {
             return await Task.Run(() => DownloadedPayload.ReuseFromCopiesAsync(paths, folder, targets, token, Report,
-                reuseDestination), token);
+                reuseDestination, searchDrives ? DownloadedPayload.LocalDriveRoots(_userSettings.ExcludedDrives) : null, driveProgress.Report, inPlace), token);
         }
         finally { active = false; }
     }
