@@ -1,10 +1,11 @@
 using System.Text.Json;
+using System.IO.Enumeration;
 using System.Security.Cryptography;
 
 namespace EternalDownpatcher.WinForms;
 
 internal sealed record GameDownloadPlan(bool Standalone, bool CreateBackup, bool ValidateFiles,
-    string OutputFolder, string? GameFolder, string[] ManifestIds, string[]? FilesToApply = null)
+    string OutputFolder, string? GameFolder, string[] ManifestIds, IReadOnlyList<string>? FilesToApply = null)
 {
     internal bool Direct => !Standalone && !CreateBackup;
     internal string DownloadFolder => Direct ? GameFolder ?? throw new InvalidOperationException("Select the game folder.") : OutputFolder;
@@ -48,7 +49,7 @@ internal static class GameDownloadOperation
         cancellationToken.ThrowIfCancellationRequested();
         if (plan.ManifestIds.Length != 8 || plan.ManifestIds.Any(id => !ulong.TryParse(id, out ulong number) || number == 0))
             throw new ArgumentException("Eight valid target manifests are required.");
-        if (!plan.Standalone && plan.FilesToApply is not { Length: > 0 })
+        if (!plan.Standalone && plan.FilesToApply is not { Count: > 0 })
             throw new InvalidDataException("The target manifests must select game files before an installation can be changed.");
         string folder = Path.GetFullPath(plan.DownloadFolder);
         PathSafety.RejectLinks(folder);
@@ -199,9 +200,14 @@ internal static class GameDownloadOperation
     }
 }
 
+#region DownloadedPayload
+
+
+internal readonly record struct LocalFileProgress(string Path, bool Copying, long Bytes, long Size);
+
 internal static class DownloadedPayload
 {
-    internal static bool Matches(string path, ManifestFile expected, CancellationToken token)
+    internal static bool Matches(string path, ManifestFile expected, CancellationToken token, Action<LocalFileProgress>? progress = null)
     {
         token.ThrowIfCancellationRequested();
         if (!File.Exists(path)) return false;
@@ -211,10 +217,12 @@ internal static class DownloadedPayload
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
         byte[] buffer = new byte[128 * 1024];
         int count;
+        progress?.Invoke(new(expected.Path, false, 0, expected.Size));
         while ((count = input.Read(buffer)) > 0)
         {
             token.ThrowIfCancellationRequested();
             hash.AppendData(buffer, 0, count);
+            progress?.Invoke(new(expected.Path, false, input.Position, expected.Size));
         }
         token.ThrowIfCancellationRequested();
         return Convert.ToHexString(hash.GetHashAndReset()).Equals(expected.Sha1, StringComparison.OrdinalIgnoreCase);
@@ -227,6 +235,35 @@ internal static class DownloadedPayload
     {
         HashSet<string> replaced = selection.Files.ToHashSet(StringComparer.OrdinalIgnoreCase);
         return VerifyFilesAsync(folder, selection.TargetFiles.Where(file => !replaced.Contains(file.Path)).ToArray(), token, null);
+    }
+
+    internal static async Task<string[]> VerifyStagedRollbackAsync(string game, string folder, ManifestSelection selection,
+        Func<string[], Task> fetchRepairs, CancellationToken token, Action<int, int, string>? progress = null)
+    {
+        await Task.Run(() => VerifyAsync(folder, selection, token, progress), token);
+        var repairs = await Task.Run(() =>
+        {
+            var staged = selection.Files.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return selection.TargetFiles.Where(file => !staged.Contains(file.Path) &&
+                !Matches(PathSafety.Resolve(game, file.Path), file, token)).ToArray();
+        }, token);
+        token.ThrowIfCancellationRequested();
+        if (repairs.Length == 0) return [];
+
+        var paths = repairs.Select(file => file.Path).ToArray();
+        await fetchRepairs(paths);
+        var repaired = selection with
+        {
+            Files = [.. selection.Files, .. paths],
+            SelectedBytes = selection.SelectedBytes + repairs.Sum(file => file.Size)
+        };
+        // A repair download opens another window for game or staged files to change.
+        await Task.Run(async () =>
+        {
+            await VerifyAsync(folder, repaired, token, progress);
+            await VerifyRetainedAsync(game, repaired, token);
+        }, token);
+        return paths;
     }
 
     internal static async Task VerifyAsync(string folder, ManifestSelection selection, CancellationToken token,
@@ -267,6 +304,11 @@ internal static class DownloadedPayload
         token.ThrowIfCancellationRequested();
     }
 }
+
+#endregion
+
+#region PatchBackup
+
 
 #region Backup apply and restore
 
@@ -810,5 +852,7 @@ internal static class PathSafety
         }
     }
 }
+
+#endregion
 
 #endregion

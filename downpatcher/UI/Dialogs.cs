@@ -1,38 +1,262 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Windows.Forms;
-using System.IO;
-using System.IO.Compression;
-using System.Linq;
-using System.Net.Http;
-using System.Net;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Xml;
-using System.Xml.Linq;
 using System.Drawing.Imaging;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace EternalDownpatcher.WinForms;
+
+#region Messages and update prompts
+
+internal static class Dialogs
+{
+    internal static void ShowError(IWin32Window? owner, string message) =>
+        MessageBox.Show(owner, message, "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+
+    internal static void ShowInformation(IWin32Window owner, string message) =>
+        MessageBox.Show(owner, message, "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+    internal static void ShowSettingsSaveWarning(IWin32Window owner, string message) =>
+        MessageBox.Show(owner, message, "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+    internal static void ShowUpdateError(string language, string message) =>
+        MessageBox.Show(string.Format(MainForm.T(language, "AppUpdateFailed"), message),
+            MainForm.T(language, "AppUpdateTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+
+    internal static bool RetryDepotSetup(string language, Exception? error) =>
+        MessageBox.Show(string.Format(MainForm.T(language, "DepotDownloaderPrepareFailed"), error?.Message),
+            MainForm.T(language, "DepotSetupTitle"), MessageBoxButtons.RetryCancel, MessageBoxIcon.Error) == DialogResult.Retry;
+
+    internal static bool ConfirmDepotUpdate(IWin32Window owner, string language, bool dark, string? installed, DepotDownloaderRelease release)
+    {
+        using var dialog = new DepotDownloaderUpdateForm(language, dark, installed, release);
+        return dialog.ShowDialog(owner) == DialogResult.OK;
+    }
+
+    internal static DialogResult ShowProgress(IWin32Window? owner, string language, bool dark,
+        Func<IProgress<DepotSetupProgress>, CancellationToken, Task> operation, out Exception? error, bool appUpdate = false)
+    {
+        using var dialog = new DepotDownloaderProgressForm(language, dark, operation, appUpdate);
+        var result = dialog.ShowDialog(owner);
+        error = dialog.Error;
+        return result;
+    }
+}
+
+#endregion
+
+#region Main window dialogs
+
+public sealed partial class MainForm
+{
+    private void SettingsButton_Click(object? sender, EventArgs e)
+    {
+        using SettingsForm settingsForm = new(_userSettings, this);
+        if (settingsForm.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+
+        ApplySettings(settingsForm);
+    }
+
+    private string? SelectFolder(string description, string? initialDirectory = null)
+    {
+        using var dialog = new FolderBrowserDialog { Description = description, UseDescriptionForTitle = true };
+        if (initialDirectory is not null) dialog.InitialDirectory = initialDirectory;
+        return dialog.ShowDialog(this) == DialogResult.OK ? Path.GetFullPath(dialog.SelectedPath) : null;
+    }
+
+    private async void BrowseGameFolder()
+    {
+        var path = SelectFolder(L("SelectGameFolder"), _doomRootFolder ?? "");
+        if (path is not null) await SelectInstallationAsync(path, manual: true);
+    }
+
+    private void SelectDownpatchFolderButton_Click(object? sender, EventArgs e)
+    {
+        var initial = Directory.Exists(_downpatchFolderTextBox.Text) ? _downpatchFolderTextBox.Text : GetAppWorkingFolder();
+        var path = SelectFolder("Select patch files folder", initial);
+        if (path is null) return;
+        _downpatchFolderTextBox.Text = path;
+        WriteLog($"Patch files folder: {_downpatchFolderTextBox.Text}");
+    }
+
+    private async void SelectGameFolderButton_Click(object? sender, EventArgs e)
+    {
+        if (_readingFolders || _isRunning) return;
+        _readingFolders = true;
+        try
+        {
+            var copies = await ReadCopiesAsync();
+            if (IsDisposed || Disposing || _isRunning) return;
+            if (copies.Length == 0) { BrowseGameFolder(); return; }
+            var menu = new ContextMenuStrip();
+            foreach (var copy in copies)
+            {
+                var item = new ToolStripMenuItem($"{copy.Version?.DisplayName ?? L("UnknownVersion")}   {copy.Folder.Replace("&", "&&")}");
+                item.Checked = string.Equals(_doomRootFolder, copy.Folder, StringComparison.OrdinalIgnoreCase);
+                item.Click += async (_, _) => await SelectInstallationAsync(copy.Folder, manual: true);
+                menu.Items.Add(item);
+            }
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(L("BrowseGameFolder"), null, (_, _) => BrowseGameFolder());
+            menu.Closed += (_, _) => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(menu.Dispose)); else menu.Dispose(); };
+            menu.Show(_selectGameFolderButton, 0, _selectGameFolderButton.Height);
+        }
+        finally { _readingFolders = false; }
+    }
+
+    // Returns true when the user has opened an installation or cancelled the operation.
+    private bool OfferExistingCopies(IEnumerable<LocalCopy> copies, DownpatchVersion target)
+    {
+        var page = BuildExistingCopyPage(target.DisplayName,
+            copies.Where(c => c.Version?.ManifestIds.SequenceEqual(target.ManifestIds) == true).Select(c => c.Folder));
+        if (page is null) return false;
+        var chosen = TaskDialog.ShowDialog(this, page);
+        if (chosen.Tag is string path && Directory.Exists(path))
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true })?.Dispose();
+        return chosen.Tag is not true;
+    }
+
+    private TaskDialogPage? BuildExistingCopyPage(string version, IEnumerable<string> folders)
+    {
+        var page = new TaskDialogPage
+        {
+            Caption = "EternalDownpatcher",
+            Heading = LF("FoundTarget", version),
+            AllowCancel = true,
+            SizeToContent = true
+        };
+        foreach (var folder in folders)
+            page.Buttons.Add(new TaskDialogCommandLinkButton(L("OpenExisting"), folder) { Tag = folder });
+        if (page.Buttons.Count == 0) return null;
+        page.Buttons.Add(new TaskDialogCommandLinkButton(L("CreateSeparate")) { Tag = true });
+        page.Buttons.Add(TaskDialogButton.Cancel);
+        return page;
+    }
+
+    private bool ConfirmRestore(string backupFolder, string targetFolder, bool legacy)
+    {
+        string message = $"Restore this backup into DOOM Eternal folder?\n\nBackup:\n{backupFolder}\n\nTarget:\n{targetFolder}";
+        if (legacy) message += "\n\n" + L("LegacyBackupWarning");
+        return MessageBox.Show(this, message, "Restore backup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+    }
+
+    private void ShowRestoreCompleted(bool completeBackup) =>
+        Dialogs.ShowInformation(this, completeBackup ? L("BackupRestored") : L("BackupRestored") + "\n\n" + L("LegacyBackupWarning"));
+
+    private bool ConfirmCreateFolder(bool downloadAllFiles) =>
+        MessageBox.Show(this, downloadAllFiles ? L("DownloadFolderDoesNotExistCreate") : L("PatchFolderDoesNotExistCreate"),
+            downloadAllFiles ? L("CreateDownloadFolder") : L("CreatePatchFolder"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+
+    private bool ConfirmDownload(DownpatchVersion version, bool standalone, bool createBackup, bool upgrade) =>
+        MessageBox.Show(this, GetDownloadConfirmation(version, standalone, createBackup),
+            standalone ? L("DownloadAllFiles") : upgrade ? L("Upgrade") : "Start downpatch",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+
+    private string GetDownloadConfirmation(DownpatchVersion version, bool standalone, bool createBackup)
+    {
+        if (standalone)
+            return L("StandaloneDownloadConfirmation");
+        string notice = L("ManifestPreparationNotice");
+        if (_upgradeRadioButton.Checked && _installedVersion is not null)
+            notice = LF("UpgradeTarget", _installedVersion.DisplayName, version.DisplayName) + "\n\n" + notice;
+        if (!createBackup)
+        {
+            return notice + "\n\n" + LF("NoBackupConfirmation", version.DisplayName, _doomRootFolder ?? "");
+        }
+        return notice + "\n\n" + L("BackupPatchConfirmation") + "\n\n" + _doomRootFolder;
+    }
+
+    private void OfferFullDownloadForUnknownVersion()
+    {
+        string message = LF("UnknownVersionRecovery", _installedExecutableSize?.ToString() ?? "?", _versions.LastOrDefault()?.DisplayName ?? "?");
+        WriteLog(message.Replace("\n", " "));
+        if (MessageBox.Show(this, message, "EternalDownpatcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+            _downloadAllFilesRadioButton.Checked = true;
+    }
+
+    private Task<string?> RequestSteamGuardCodeAsync(CancellationToken cancellationToken)
+    {
+        TaskCompletionSource<string?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void ShowPrompt()
+        {
+            if (cancellationToken.IsCancellationRequested || IsDisposed)
+            {
+                completion.TrySetCanceled();
+                return;
+            }
+            try
+            {
+                using SteamGuardForm dialog = new(_isDarkTheme, L("SteamGuardPrompt"),
+                    L("SteamGuardConfirm"), L("SteamGuardCancel"));
+                void ClosePrompt()
+                {
+                    try
+                    {
+                        if (dialog.IsHandleCreated && !dialog.IsDisposed)
+                            dialog.BeginInvoke(new Action(dialog.Close));
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The user may have closed the dialog before cancellation reached it
+                    }
+                }
+                using CancellationTokenRegistration registration = cancellationToken.Register(ClosePrompt);
+                dialog.Shown += (_, _) =>
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                        dialog.Close();
+                };
+                DialogResult result = dialog.ShowDialog(this);
+                if (cancellationToken.IsCancellationRequested)
+                    completion.TrySetCanceled(cancellationToken);
+                else
+                    completion.TrySetResult(result == DialogResult.OK ? dialog.Code : null);
+            }
+            catch (Exception error)
+            {
+                completion.TrySetException(error);
+            }
+        }
+
+        try
+        {
+            if (InvokeRequired)
+                BeginInvoke(new Action(ShowPrompt));
+            else
+                ShowPrompt();
+        }
+        catch (InvalidOperationException)
+        {
+            completion.TrySetCanceled();
+        }
+        return completion.Task;
+    }
+}
+
+#endregion
+
+#region Settings
 
 public sealed class SettingsForm : Form
 {
     #region Window
+
 
     private sealed class ContentPanel : Panel
     {
         internal ContentPanel() => DoubleBuffered = true;
     }
 
+
     private readonly Panel _contentPanel = new ContentPanel();
     private readonly TableLayoutPanel _rows = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, ColumnCount = 1 };
+    private readonly Control[] _pageInputs;
     private readonly MainForm? _seasonOwner;
     private readonly CheckBox _rememberAccountCheckBox = new();
     private readonly ActionButton _languageTabButton = new();
@@ -66,15 +290,20 @@ public sealed class SettingsForm : Form
 
     internal SettingsForm(UserSettings settings, MainForm? seasonOwner)
     {
+        _pageInputs = [_languageComboBox, _createBackupCheckBox,
+    _rememberGameFolder, _rememberAccountCheckBox, _festiveSnow];
         _seasonOwner = seasonOwner;
         _darkMode = settings.DarkMode;
         _festiveSnow.Checked = settings.ShowSeasonalSnow;
         _rememberAccountCheckBox.Checked = settings.RememberSteamAccount;
+        _rememberAccountCheckBox.AutoCheck = false;
         _rememberAccountCheckBox.Click += (_, _) =>
         {
             if (RememberSteamAccount)
-                MessageBox.Show(this, T("RememberAccountOnWarning"), T("RememberAccountWarningTitle"),
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _rememberAccountCheckBox.Checked = false;
+            else
+                _rememberAccountCheckBox.Checked = MessageBox.Show(this, T("RememberAccountOnWarning"), T("RememberAccount"),
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK;
         };
         CreateBackup = settings.CreateBackup;
         _rememberGameFolder.Checked = settings.RememberGameFolder;
@@ -85,7 +314,7 @@ public sealed class SettingsForm : Form
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(400, 266);
+        ClientSize = new Size(400, 390);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -112,14 +341,11 @@ public sealed class SettingsForm : Form
         _input = palette.InputBack;
         _text = palette.TextColor;
         _link = _darkMode ? Color.FromArgb(77, 163, 255) : palette.AccentColor;
-        _createBackupCheckBox.FlatAppearance.CheckedBackColor = palette.AccentColor;
-        _rememberGameFolder.FlatAppearance.CheckedBackColor = palette.AccentColor;
-        _rememberAccountCheckBox.FlatAppearance.CheckedBackColor = palette.AccentColor;
-        _festiveSnow.FlatAppearance.CheckedBackColor = palette.AccentColor;
     }
 
     private void BuildInterface()
     {
+
         BackColor = _back;
         ForeColor = _text;
 
@@ -147,8 +373,9 @@ public sealed class SettingsForm : Form
             topPanel.Controls.Add(tab);
         }
 
-        foreach (var option in new[] { _createBackupCheckBox, _rememberGameFolder, _rememberAccountCheckBox, _festiveSnow })
+        foreach (var option in _pageInputs.OfType<CheckBox>())
         {
+            option.FlatAppearance.CheckedBackColor = MainForm.GetThemePalette(_darkMode).AccentColor;
             option.BackColor = _panel;
             option.ForeColor = _text;
             option.Anchor = AnchorStyles.Left | AnchorStyles.Right;
@@ -198,6 +425,7 @@ public sealed class SettingsForm : Form
         bottomPanel.Controls.Add(buttonsPanel);
 
         _contentPanel.Dock = DockStyle.Fill;
+        _contentPanel.AutoScroll = true;
         _contentPanel.BackColor = _panel;
         _contentPanel.Padding = new Padding(14, 9, 14, 6);
         _rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -222,14 +450,18 @@ public sealed class SettingsForm : Form
         return label;
     }
 
+    private void SelectPage(string page)
+    {
+        _currentPage = page;
+        ClearContentPage();
+        StyleButton(_languageTabButton, page == "language");
+        StyleButton(_downpatchTabButton, page == "downpatch");
+        StyleButton(_infoTabButton, page == "info");
+    }
+
     private void ShowLanguagePage()
     {
-        _currentPage = "language";
-        ClearContentPage();
-
-        StyleButton(_languageTabButton, true);
-        StyleButton(_downpatchTabButton, false);
-        StyleButton(_infoTabButton, false);
+        SelectPage("language");
 
         _languageComboBox.Width = LogicalToDeviceUnits(175);
         _languageComboBox.Anchor = AnchorStyles.Left;
@@ -275,7 +507,7 @@ public sealed class SettingsForm : Form
         g.ScaleTransform(0.78f * dpi, 0.78f * dpi);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using var pen = new Pen(MainForm.GetThemePalette(_darkMode).MutedTextColor, 1.6f)
-            { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         PointF[] fork = [new(-2.7f, -6.5f), new(0, -4), new(2.7f, -6.5f)];
         for (int arm = 0; arm < 6; arm++)
         {
@@ -288,32 +520,33 @@ public sealed class SettingsForm : Form
 
     private void ShowDownpatchPage()
     {
-        _currentPage = "downpatch";
-        ClearContentPage();
-        StyleButton(_languageTabButton, false);
-        StyleButton(_downpatchTabButton, true);
-        StyleButton(_infoTabButton, false);
+        SelectPage("downpatch");
 
-        _createBackupCheckBox.Text = T("CreateBackup");
+        _createBackupCheckBox.Text = T("BackupGameFiles");
         _rememberAccountCheckBox.Text = T("RememberAccount");
-        _rememberGameFolder.Text = T("RememberGameFolder");
-        AddRow(PageLabel(T("DownpatchSettings"), heading: true), gap: 3);
+        AddRow(PageLabel(T("GameFiles"), heading: true), gap: 3);
         AddRow(_createBackupCheckBox);
-        var note = PageLabel(T("BackupSettingsNote"));
-        note.ForeColor = MainForm.GetThemePalette(_darkMode).MutedTextColor;
-        AddRow(note, gap: 4, indent: 20);
+        AddOptionNote(_createBackupCheckBox, T("BackupSettingsNote"));
+
+        _rememberGameFolder.Text = T("RememberGameFolder");
         AddRow(_rememberGameFolder);
         AddRow(_rememberAccountCheckBox);
     }
 
+    private void AddOptionNote(CheckBox option, string text)
+    {
+        var note = PageLabel(text);
+        note.ForeColor = MainForm.GetThemePalette(_darkMode).MutedTextColor;
+        note.Visible = option.Checked;
+        void ToggleNote(object? sender, EventArgs e) => note.Visible = option.Checked;
+        option.CheckedChanged += ToggleNote;
+        note.Disposed += (_, _) => option.CheckedChanged -= ToggleNote;
+        AddRow(note, gap: 4, indent: 20);
+    }
+
     private void ShowInfoPage()
     {
-        _currentPage = "info";
-        ClearContentPage();
-
-        StyleButton(_languageTabButton, false);
-        StyleButton(_downpatchTabButton, false);
-        StyleButton(_infoTabButton, true);
+        SelectPage("info");
 
         var versionLabel = PageLabel($"EternalDownpatcher {MainForm.AppVersion}", heading: true);
         AddRow(versionLabel, gap: 4);
@@ -321,7 +554,7 @@ public sealed class SettingsForm : Form
         Control githubLink = CreateSocialLink(
             Random.Shared.Next(1000) < 8
             ? "claim your 3000 robux here"
-            : "GitHub repo",
+            : "GitHub",
             "https://github.com/mrshadowq5/EternalDownpatcher",
             _githubLogo);
         AddRow(githubLink, gap: 4);
@@ -367,7 +600,7 @@ public sealed class SettingsForm : Form
     {
         Text = T("Settings");
         _languageTabButton.Text = T("Appearance");
-        _downpatchTabButton.Text = T("Downpatcher");
+        _downpatchTabButton.Text = T("GameFiles");
         _infoTabButton.Text = T("Info");
         _okButton.Text = "OK";
         _cancelButton.Text = T("Cancel");
@@ -387,98 +620,11 @@ public sealed class SettingsForm : Form
     private void StyleButton(ActionButton button, bool active) =>
         button.SetTheme(MainForm.GetThemePalette(_darkMode), active ? ButtonTone.Selected : ButtonTone.Quiet);
 
-    private string T(string key)
+    private string T(string key) => UiText.Get(SelectedLanguage, key);
+
+    private sealed record LanguageItem(string Code, string Name)
     {
-        Dictionary<string, string> en = new()
-        {
-            ["Settings"] = "Settings",
-            ["Downpatcher"] = "Downpatcher",
-            ["DownpatchSettings"] = "Installed game downpatching",
-            ["BackupSettingsNote"] = "Applies to Downpatch mode.\nAn interrupted download must be resumed to the same version.",
-            ["Appearance"] = "Appearance",
-            ["Info"] = "Info",
-            ["Cancel"] = "Cancel",
-            ["ApplicationLanguage"] = "Application language",
-            ["SeasonalSnow"] = "Seasonal snow",
-            ["FestiveSnowDescription"] = "Show falling snow from December 15 through January 7.",
-            ["RememberAccount"] = "Remember Steam account name",
-            ["RememberAccountWarningTitle"] = "Before applying settings",
-            ["RememberAccountOnWarning"] = "If you share the app along with your settings.json file, the recipient can read your Steam account name.",
-            ["DepotDownloaderVersion"] = "DepotDownloader version 1.2",
-            ["HelpText"] = "If you run into a problem or a bug using Downpatcher, request help on MDSR Discord or ping/DM me if needed.",
-            ["Contact"] = "mr.shadowq5 on discord if you need me."
-        };
-
-        Dictionary<string, string> ru = new()
-        {
-            ["Settings"] = "Настройки",
-            ["Downpatcher"] = "Даунпатчер",
-            ["DownpatchSettings"] = "Даунпатч установленной игры",
-            ["BackupSettingsNote"] = "Для режима Даунпатч.\nПрерванную загрузку нужно продолжить до той же версии",
-            ["Appearance"] = "Оформление",
-            ["Info"] = "Инфо",
-            ["Cancel"] = "Отмена",
-            ["ApplicationLanguage"] = "Язык приложения",
-            ["SeasonalSnow"] = "Сезонный снег",
-            ["FestiveSnowDescription"] = "Показывать падающий снег с 15 декабря по 7 января.",
-            ["RememberAccount"] = "Запоминать логин Steam",
-            ["RememberAccountWarningTitle"] = "на свой страх и риск",
-            ["RememberAccountOnWarning"] = "Если отправить программу вместе со своим файлом settings.json, получатель сможет прочитать ваш логин Steam.",
-            ["DepotDownloaderVersion"] = "Версия DepotDownloader: 1.2",
-            ["HelpText"] = "Если у вас возникла проблема или вы столкнулись с багом, напишите в Modern DOOM Speedrunning Discord или пинганите/напишите мне в лс.",
-            ["Contact"] = "Связаться со мной: mr.shadowq5 в Дискорде. Меня нет в МАКС."
-        };
-
-        Dictionary<string, string> es = new()
-        {
-            ["Settings"] = "Configuración",
-            ["Downpatcher"] = "Downpatcher",
-            ["DownpatchSettings"] = "Revertir el juego instalado",
-            ["BackupSettingsNote"] = "Se aplica al modo de reversión. Si se interrumpe la descarga, reanúdala con la misma versión.",
-            ["Appearance"] = "Apariencia",
-            ["Info"] = "Info",
-            ["Cancel"] = "Cancelar",
-            ["ApplicationLanguage"] = "Idioma de la aplicación",
-            ["SeasonalSnow"] = "Nieve de temporada",
-            ["FestiveSnowDescription"] = "Mostrar nieve del 15 de diciembre al 7 de enero.",
-            ["RememberAccount"] = "Recordar el nombre de la cuenta de Steam",
-            ["RememberAccountWarningTitle"] = "WARNINGGG",
-            ["RememberAccountOnWarning"] = "Si envías el programa junto con tu archivo settings.json, quien lo reciba podrá ver tu nombre de cuenta de Steam.",
-            ["DepotDownloaderVersion"] = "Versión de DepotDownloader: 1.2",
-            ["HelpText"] = "Si tienes un problema con EternalDownpatcher, pide ayuda en el Discord de Modern DOOM Speedrunning)",
-            ["Contact"] = "Contacto: mr.shadowq5 en Discord"
-        };
-
-        Dictionary<string, string> selected = SelectedLanguage.ToLowerInvariant() switch
-        {
-            "ru" => ru,
-            "es" => es,
-            _ => en
-        };
-
-        if (selected.TryGetValue(key, out string? value))
-        {
-            return value;
-        }
-
-        return en.TryGetValue(key, out string? fallback) ? fallback : MainForm.T(SelectedLanguage, key);
-    }
-
-    private sealed class LanguageItem
-    {
-        public string Code { get; }
-        public string Name { get; }
-
-        public LanguageItem(string code, string name)
-        {
-            Code = code;
-            Name = name;
-        }
-
-        public override string ToString()
-        {
-            return Name;
-        }
+        public override string ToString() => Name;
     }
 
     #endregion
@@ -508,15 +654,27 @@ public sealed class SettingsForm : Form
 
         if (logo is not null)
         {
-            PictureBox icon = new()
+            Panel icon = new ContentPanel
             {
-                Image = logo,
-                SizeMode = PictureBoxSizeMode.Zoom,
                 BackColor = Color.Transparent,
                 Cursor = Cursors.Hand,
                 TabStop = false
             };
-            icon.SetBounds(textWidth + LogicalToDeviceUnits(5), (row.Height - iconSize) / 2, iconSize, iconSize);
+            icon.SetBounds(0, (row.Height - iconSize) / 2, iconSize, iconSize);
+            icon.Paint += (_, e) =>
+            {
+                var bounds = icon.ClientSize;
+                float scale = Math.Min((float)bounds.Width / logo.Width, (float)bounds.Height / logo.Height);
+                if (scale <= 0) return;
+                int width = Math.Max(1, (int)Math.Round(logo.Width * scale));
+                int height = Math.Max(1, (int)Math.Round(logo.Height * scale));
+                var target = new Rectangle((bounds.Width - width) / 2, (bounds.Height - height) / 2, width, height);
+                e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                using var attributes = new System.Drawing.Imaging.ImageAttributes();
+                attributes.SetWrapMode(WrapMode.TileFlipXY);
+                e.Graphics.DrawImage(logo, target, 0, 0, logo.Width, logo.Height, GraphicsUnit.Pixel, attributes);
+            };
             icon.Click += (_, _) => OpenLink();
             row.Controls.Add(icon);
         }
@@ -531,7 +689,7 @@ public sealed class SettingsForm : Form
             ActiveLinkColor = _darkMode ? Color.FromArgb(120, 190, 255) : _text,
             VisitedLinkColor = _link
         };
-        link.SetBounds(0, 0, textWidth, row.Height);
+        link.SetBounds(logo is null ? 0 : iconSize + LogicalToDeviceUnits(5), 0, textWidth, row.Height);
         link.LinkClicked += (_, _) => OpenLink();
         row.Controls.Add(link);
         return row;
@@ -545,12 +703,7 @@ public sealed class SettingsForm : Form
             Control control = _rows.Controls[0];
             _rows.Controls.Remove(control);
             // Reuse the input controls so switching pages keeps the current choices
-            if (!ReferenceEquals(control, _languageComboBox) && !ReferenceEquals(control, _festiveSnow) &&
-                !ReferenceEquals(control, _rememberGameFolder) &&
-                !ReferenceEquals(control, _createBackupCheckBox) && !ReferenceEquals(control, _rememberAccountCheckBox))
-            {
-                control.Dispose();
-            }
+            if (!_pageInputs.Contains(control)) control.Dispose();
         }
     }
 
@@ -564,12 +717,8 @@ public sealed class SettingsForm : Form
         base.Dispose(disposing);
         if (disposing)
         {
-            _languageComboBox.Dispose();
-            _festiveSnow.Dispose();
+            foreach (var input in _pageInputs) input.Dispose();
             _headingFont.Dispose();
-            _rememberGameFolder.Dispose();
-            _createBackupCheckBox.Dispose();
-            _rememberAccountCheckBox.Dispose();
             _githubLogo?.Dispose();
             _discordLogo?.Dispose();
             _githubLogo = null;
@@ -579,6 +728,10 @@ public sealed class SettingsForm : Form
 
     #endregion
 }
+
+#endregion
+
+#region Steam Guard
 
 internal sealed class SteamGuardForm : Form
 {
@@ -623,6 +776,10 @@ internal sealed class SteamGuardForm : Form
         Shown += (_, _) => _codeTextBox.Focus();
     }
 }
+
+#endregion
+
+#region Downloader updates and progress
 
 internal sealed class DepotDownloaderProgressForm : Form
 {
@@ -670,7 +827,12 @@ internal sealed class DepotDownloaderProgressForm : Form
                 bar.Style = value.Percent is null ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
                 if (value.Percent is int number) bar.Value = Math.Clamp(number, 0, 100);
             });
-            try { await operation(progress, _cancellation.Token); result = DialogResult.OK; }
+            try
+            {
+                await operation(progress, _cancellation.Token);
+                // App updates are only staged here. Cancel can still prevent the installer from starting.
+                result = appUpdate && _cancellation.IsCancellationRequested ? DialogResult.Cancel : DialogResult.OK;
+            }
             catch (OperationCanceledException) when (_cancellation.IsCancellationRequested) { result = DialogResult.Cancel; }
             catch (Exception error) { Error = error; result = DialogResult.Abort; }
             _finished = true;
@@ -700,24 +862,48 @@ internal sealed class DepotDownloaderUpdateForm : Form
         var palette = MainForm.GetThemePalette(dark);
         BackColor = dark ? Color.FromArgb(31, 34, 40) : palette.FormBack;
         ForeColor = dark ? Color.WhiteSmoke : palette.TextColor;
-        Label title = new() { Text = release.Name, Font = new Font(Font, FontStyle.Bold), ForeColor = ForeColor,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+        Label title = new()
+        {
+            Text = release.Name,
+            Font = new Font(Font, FontStyle.Bold),
+            ForeColor = ForeColor,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
         title.SetBounds(16, 16, 538, 27);
-        Label details = new() { Text = string.Format(T("DepotUpdateDetails"), installed ?? T("DepotUnknownVersion"),
-            release.Tag, release.Published?.ToLocalTime().ToString("g") ?? T("DepotUnknownVersion")), ForeColor = ForeColor,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+        Label details = new()
+        {
+            Text = string.Format(T("DepotUpdateDetails"), installed ?? T("DepotUnknownVersion"),
+            release.Tag, release.Published?.ToLocalTime().ToString("g") ?? T("DepotUnknownVersion")),
+            ForeColor = ForeColor,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
         details.SetBounds(16, 50, 538, 67);
-        TextBox notes = new() { Text = string.IsNullOrWhiteSpace(release.Notes) ? T("DepotUpdateNoNotes") :
-                release.Notes.Replace("\n", Environment.NewLine), Multiline = true, ReadOnly = true,
-            ScrollBars = ScrollBars.Vertical, BackColor = dark ? Color.FromArgb(21, 23, 28) : palette.InputBack,
-            ForeColor = ForeColor, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+        TextBox notes = new()
+        {
+            Text = string.IsNullOrWhiteSpace(release.Notes) ? T("DepotUpdateNoNotes") :
+                release.Notes.Replace("\n", Environment.NewLine),
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            BackColor = dark ? Color.FromArgb(21, 23, 28) : palette.InputBack,
+            ForeColor = ForeColor,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
+        };
         notes.SetBounds(16, 125, 538, 240);
-        Label action = new() { Text = T("DepotUpdateAction"), ForeColor = ForeColor,
-            Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+        Label action = new()
+        {
+            Text = T("DepotUpdateAction"),
+            ForeColor = ForeColor,
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+        };
         action.SetBounds(16, 375, 538, 34);
-        LinkLabel link = new() { Text = T("DepotUpdateRelease"), AutoSize = true,
+        LinkLabel link = new()
+        {
+            Text = T("DepotUpdateRelease"),
+            AutoSize = true,
             LinkColor = dark ? Color.FromArgb(100, 190, 255) : palette.AccentColor,
-            Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Left
+        };
         link.SetBounds(16, 420, 260, 24);
         link.LinkClicked += (_, _) => Process.Start(new ProcessStartInfo(release.ReleaseUrl) { UseShellExecute = true });
         ActionButton ok = new() { Text = "OK", DialogResult = DialogResult.OK };
@@ -733,6 +919,10 @@ internal sealed class DepotDownloaderUpdateForm : Form
         Shown += (_, _) => { notes.Select(0, 0); ActiveControl = ignore; };
     }
 }
+
+#endregion
+
+#region Application update
 
 internal sealed class AppUpdateForm : Form
 {
@@ -767,7 +957,10 @@ internal sealed class AppUpdateForm : Form
 
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, Padding = new Padding(22, 16, 22, 0), ColumnCount = 1, RowCount = 5
+            Dock = DockStyle.Fill,
+            Padding = new Padding(22, 16, 22, 0),
+            ColumnCount = 1,
+            RowCount = 5
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -779,31 +972,50 @@ internal sealed class AppUpdateForm : Form
 
         layout.Controls.Add(new Label
         {
-            AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false, Margin = Padding.Empty,
-            Text = string.Format(T("AppUpdateAvailable"), release.Version), Font = _heading
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            UseMnemonic = false,
+            Margin = Padding.Empty,
+            Text = string.Format(T("AppUpdateAvailable"), release.Version),
+            Font = _heading
         }, 0, 0);
         layout.Controls.Add(new Label
         {
-            AutoSize = true, UseMnemonic = false, Margin = new Padding(0, 2, 0, 14),
-            Text = string.Format(T("AppUpdateInstalled"), installed), ForeColor = palette.MutedTextColor
+            AutoSize = true,
+            UseMnemonic = false,
+            Margin = new Padding(0, 2, 0, 14),
+            Text = string.Format(T("AppUpdateInstalled"), installed),
+            ForeColor = palette.MutedTextColor
         }, 0, 1);
 
         string changes = T("AppUpdateChanges");
         layout.Controls.Add(new Label
         {
-            AutoSize = true, Text = changes, Font = _section, Margin = new Padding(0, 0, 0, 6)
+            AutoSize = true,
+            Text = changes,
+            Font = _section,
+            Margin = new Padding(0, 0, 0, 6)
         }, 0, 2);
         var paper = palette.InputBack;
         var notesPanel = new Panel
         {
-            Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(14, 10, 10, 10),
-            BorderStyle = BorderStyle.FixedSingle, BackColor = paper
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            Padding = new Padding(14, 10, 10, 10),
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = paper
         };
         var reader = new RichTextBox
         {
-            Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, ReadOnly = true, DetectUrls = false,
-            BackColor = paper, ForeColor = palette.InputFore, ScrollBars = RichTextBoxScrollBars.Vertical,
-            AccessibleName = changes, Name = "releaseNotes"
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.None,
+            ReadOnly = true,
+            DetectUrls = false,
+            BackColor = paper,
+            ForeColor = palette.InputFore,
+            ScrollBars = RichTextBoxScrollBars.Vertical,
+            AccessibleName = changes,
+            Name = "releaseNotes"
         };
         notesPanel.Controls.Add(reader);
         layout.Controls.Add(notesPanel, 0, 3);
@@ -818,24 +1030,35 @@ internal sealed class AppUpdateForm : Form
 
         var footer = new TableLayoutPanel
         {
-            AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(0, 12, 0, 14),
-            ColumnCount = 3, RowCount = 1
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            Padding = new Padding(0, 12, 0, 14),
+            ColumnCount = 3,
+            RowCount = 1
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.Controls.Add(new Label
         {
-            AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, ForeColor = palette.MutedTextColor,
-            Text = T("AppUpdateRestart"), Margin = new Padding(0, 0, 8, 0)
+            AutoSize = true,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            ForeColor = palette.MutedTextColor,
+            Text = T("AppUpdateRestart"),
+            Margin = new Padding(0, 0, 8, 0)
         }, 0, 0);
         Button AddButton(string key, DialogResult result, int column)
         {
             var button = new ActionButton
             {
-                Text = T(key), DialogResult = result, AutoSize = true,
+                Text = T(key),
+                DialogResult = result,
+                AutoSize = true,
                 Anchor = AnchorStyles.Right,
-                MinimumSize = new Size(88, 34), Margin = new Padding(8, 0, 0, 0), Padding = new Padding(10, 0, 10, 0)
+                MinimumSize = new Size(88, 34),
+                Margin = new Padding(8, 0, 0, 0),
+                Padding = new Padding(10, 0, 10, 0)
             };
             button.SetTheme(palette, result == DialogResult.OK ? ButtonTone.Primary : ButtonTone.Secondary);
             if (result == DialogResult.OK) button.Font = _section;
@@ -1080,3 +1303,5 @@ internal sealed class AppUpdateForm : Form
         }
     }
 }
+
+#endregion

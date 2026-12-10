@@ -14,6 +14,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace EternalDownpatcher.WinForms;
 
@@ -32,17 +33,8 @@ public sealed partial class MainForm : Form
         string? targetFolder = _doomRootFolder;
         if (string.IsNullOrWhiteSpace(targetFolder) || !IsValidDoomRootFolder(targetFolder))
         {
-            using FolderBrowserDialog targetDialog = new()
-            {
-                Description = "Select DOOM Eternal root folder to restore backup into",
-                UseDescriptionForTitle = true
-            };
-            if (targetDialog.ShowDialog(this) != DialogResult.OK)
-            {
-                return;
-            }
-
-            targetFolder = Path.GetFullPath(targetDialog.SelectedPath);
+            targetFolder = SelectFolder("Select DOOM Eternal root folder to restore backup into");
+            if (targetFolder is null) return;
             if (!IsValidDoomRootFolder(targetFolder))
             {
                 ShowErrorKey("SelectedTargetFolderInvalid");
@@ -50,18 +42,8 @@ public sealed partial class MainForm : Form
             }
         }
 
-        using FolderBrowserDialog backupDialog = new()
-        {
-            Description = "Select EternalDownpatcher backup folder",
-            UseDescriptionForTitle = true,
-            InitialDirectory = targetFolder
-        };
-        if (backupDialog.ShowDialog(this) != DialogResult.OK)
-        {
-            return;
-        }
-
-        string backupFolder = Path.GetFullPath(backupDialog.SelectedPath);
+        string? backupFolder = SelectFolder("Select EternalDownpatcher backup folder", targetFolder);
+        if (backupFolder is null) return;
         if (!Directory.Exists(backupFolder) || !Directory.EnumerateFileSystemEntries(backupFolder).Any())
         {
             ShowErrorKey("BackupFolderInvalid");
@@ -69,8 +51,7 @@ public sealed partial class MainForm : Form
         }
 
         bool legacy = PatchBackup.RequiresLegacyConfirmation(backupFolder);
-        DialogResult result = MessageBox.Show(this, $"Restore this backup into DOOM Eternal folder?\n\nBackup:\n{backupFolder}\n\nTarget:\n{targetFolder}" + (legacy ? "\n\n" + L("LegacyBackupWarning") : ""), "Restore backup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-        if (result != DialogResult.Yes)
+        if (!ConfirmRestore(backupFolder, targetFolder, legacy))
         {
             WriteLog("Restore backup cancelled.");
             return;
@@ -82,7 +63,7 @@ public sealed partial class MainForm : Form
             if (!completeBackup)
                 WriteLog(L("LegacyBackupWarning"));
             WriteLog("Backup restored successfully.");
-            MessageBox.Show(this, completeBackup ? L("BackupRestored") : L("BackupRestored") + "\n\n" + L("LegacyBackupWarning"), "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ShowRestoreCompleted(completeBackup);
         }
         catch (Exception exception)
         {
@@ -115,24 +96,35 @@ public sealed partial class MainForm : Form
             _gameFolderStatusLabel.Text = LF("RestoreProgress", update.CompletedFiles, update.TotalFiles);
             if (update.CurrentFile is not null) WriteLog(LF("RestoreCurrentFile", update.CurrentFile));
         });
+        bool complete;
         try
         {
-            bool complete = await PatchBackup.RestoreAsync(backupFolder, targetFolder, progress, allowLegacy);
-            _gameFolderStatusLabel.Text = L("RestoreCheckingVersion");
-            // Ignore late copy progress once the window starts showing verification
-            reportFiles = false;
-            _installedVersion = await Task.Run(() => DetectInstalledVersion(targetFolder));
-            SaveGameFolder(targetFolder);
-            return complete;
+            complete = await PatchBackup.RestoreAsync(backupFolder, targetFolder, progress, allowLegacy);
         }
         finally
         {
-            _isRestoringBackup = false;
-            _restoreProgressBar.Visible = false;
-            RefreshDownpatchVersions();
-            ApplyLanguage();
-            SetRunningState(false);
+            reportFiles = false;
+            _gameFolderStatusLabel.Text = L("RestoreCheckingVersion");
+            // A failed restore can also leave a different version on disk.
+            try
+            {
+                _installedVersion = await Task.Run(() => DetectInstalledVersion(targetFolder));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                WriteLog($"{L("DetectVersionFailed")} {error.Message}");
+            }
+            finally
+            {
+                _isRestoringBackup = false;
+                _restoreProgressBar.Visible = false;
+                RefreshDownpatchVersions();
+                ApplyLanguage();
+                SetRunningState(false);
+            }
         }
+        TrackFolder(targetFolder, preferred: true);
+        return complete;
     }
 
     private bool UpdateRequiredFieldsStatus(bool logMissingFields = false)
@@ -165,7 +157,13 @@ public sealed partial class MainForm : Form
         }
 
         bool ready = missingFields.Count == 0;
-        _requiredFieldsLabel.Text = L(ready ? "Ready" : "RequiredFieldsMissing");
+        if (_isRunning && !_isRestoringBackup)
+            _requiredFieldsLabel.Text = L(_steamAccessConfirmed ? "SteamSignedInLabel" : "SteamSigningInLabel");
+        else if (_upgradeRadioButton.Checked && _versionComboBox.Items.Count == 0 &&
+            missingFields.All(key => key is "MissingGameVersion" or "MissingDoomRoot"))
+            _requiredFieldsLabel.Text = ""; // The installation status already explains why Upgrade is unavailable.
+        else
+            _requiredFieldsLabel.Text = L(ready ? "Ready" : "RequiredFieldsMissing");
         ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
         if (!ready && logMissingFields)
         {
@@ -187,6 +185,11 @@ public sealed partial class MainForm : Form
             }
             return;
         }
+        await _startupDiscovery;
+        await _selectionTask;
+        if (!_selectionTask.IsCompleted || IsDisposed || Disposing || _readingFolders || _isRunning) return;
+        bool upgrade = _upgradeRadioButton.Checked;
+        LocalCopy[] copies = [];
         SaveAccountName();
         if (!UpdateRequiredFieldsStatus(logMissingFields: true))
         {
@@ -214,21 +217,16 @@ public sealed partial class MainForm : Form
         string? fileListPath = null;
         if (!downloadAllFiles)
         {
-            // Check the executable again in case Steam or another tool updated it
-            try
-            {
-                _installedVersion = DetectInstalledVersion(_doomRootFolder!);
-            }
-            catch (Exception exception)
-            {
-                ShowError(exception.Message);
-                return;
-            }
-
             DownpatchVersion? pending = FindPendingVersion(_doomRootFolder!);
             if (pending is not null && (!directUpdate || !pending.ManifestIds.SequenceEqual(selectedVersion.ManifestIds)))
             {
                 ShowErrorKey("PendingDirectError", pending.DisplayName);
+                return;
+            }
+            int installedIndex = _installedVersion is null ? -1 : GetVersionIndex(_installedVersion.Name);
+            if (upgrade && pending is null && installedIndex < 0)
+            {
+                ShowErrorKey("UpgradeUnknown");
                 return;
             }
             if (_installedVersion is null && !directUpdate)
@@ -239,21 +237,21 @@ public sealed partial class MainForm : Form
             }
 
             int targetIndex = GetVersionIndex(selectedVersion.Name);
-            int installedIndex = _installedVersion is null ? -1 : GetVersionIndex(_installedVersion.Name);
             if (targetIndex < 0 || (!directUpdate && installedIndex < 0))
             {
                 ShowErrorKey("UnableCompareVersions");
                 return;
             }
 
-            if (pending is null && installedIndex >= 0 && targetIndex >= installedIndex)
+            if (pending is null && installedIndex >= 0 && !IsTargetInDirection(targetIndex, installedIndex))
             {
-                ShowErrorKey("TargetMustBeOlder");
+                ShowErrorKey(upgrade ? "TargetMustBeNewer" : "TargetMustBeOlder");
                 return;
             }
 
         }
 
+        if (!DepotDownloaderStartup.Prepare(GetAppWorkingFolder(), _userSettings)) return;
         string? depotDownloaderPath = FindDepotDownloaderPath();
         if (depotDownloaderPath is null)
         {
@@ -266,7 +264,20 @@ public sealed partial class MainForm : Form
         {
             outputFolder = Path.GetFullPath(directUpdate ? _doomRootFolder! : _downpatchFolderTextBox.Text.Trim());
             if (directUpdate) PathSafety.RejectLinks(outputFolder);
-            else PathSafety.ValidateOutput(outputFolder, GetAppWorkingFolder(), _doomRootFolder);
+            else
+            {
+                PathSafety.ValidateOutput(outputFolder, GetAppWorkingFolder(), _doomRootFolder);
+                foreach (string known in _discoveredFolders.Concat(KnownFolders()).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!Directory.Exists(known))
+                        continue;
+
+                    if (downloadAllFiles && AreSameDirectory(outputFolder, known))
+                        continue;
+
+                    PathSafety.RequireSeparate(outputFolder, known);
+                }
+            }
         }
         catch (Exception exception)
         {
@@ -307,8 +318,7 @@ public sealed partial class MainForm : Form
 
         bool reuseExistingOutput = false;
         if (!directUpdate && !PathSafety.TryPrepareOutput(outputFolder,
-            () => MessageBox.Show(this, downloadAllFiles ? L("DownloadFolderDoesNotExistCreate") : L("PatchFolderDoesNotExistCreate"),
-                downloadAllFiles ? L("CreateDownloadFolder") : L("CreatePatchFolder"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes,
+            () => ConfirmCreateFolder(downloadAllFiles),
             out reuseExistingOutput, out string? preparationError))
         {
             if (preparationError is null) WriteLog("Operation cancelled. Output folder was not created.");
@@ -333,9 +343,7 @@ public sealed partial class MainForm : Form
             WriteLog(L("ReuseVerifiedDownload"));
         }
 
-        DialogResult result = MessageBox.Show(this, GetDownloadConfirmation(selectedVersion, downloadAllFiles, createBackup),
-            downloadAllFiles ? "Download all files" : "Start downpatch", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-        if (result != DialogResult.Yes)
+        if (!ConfirmDownload(selectedVersion, downloadAllFiles, createBackup, upgrade))
         {
             WriteLog("Operation cancelled before download.");
             return;
@@ -344,10 +352,11 @@ public sealed partial class MainForm : Form
         _operationCancellation = new CancellationTokenSource();
         bool validateFiles = _validateFilesCheckBox.Checked || reuseExistingOutput;
         DownpatchVersion? sourceVersion = downloadAllFiles ? null : _installedVersion;
+        bool directFilesMayHaveChanged = false;
         SetRunningState(true);
         try
         {
-            WriteLog($"Mode: {(downloadAllFiles ? "Download All Files" : "Patch existing install")}");
+            WriteLog($"Mode: {(downloadAllFiles ? "Download All Files" : upgrade ? "Upgrade" : "Patch existing install")}");
             WriteLog($"Selected version: {selectedVersion.DisplayName}");
             WriteLog($"DepotDownloader: {depotDownloaderPath}");
             if (downloadAllFiles)
@@ -364,10 +373,47 @@ public sealed partial class MainForm : Form
             if (directUpdate) WriteLog(L("DirectUpdateLog"));
             string username = _steamUsernameTextBox.Text.Trim(), password = _steamPasswordTextBox.Text;
             var manifests = new SteamManifestCache(SteamManifestCache.DefaultRoot,
-                SteamManifestCache.FindExistingFolders(doomRootFolder, outputFolder),
+                SteamManifestCache.FindExistingFolders(doomRootFolder, outputFolder)
+                    .Concat(copies.SelectMany(copy => SteamManifestCache.FindExistingFolders(copy.Folder, outputFolder))),
                 (requests, cacheFolder, token) => RunDepotDownloaderAsync(depotDownloaderPath,
                     requests.Select(request => request.DepotId).ToArray(), requests.Select(request => request.ManifestId).ToArray(),
                     null, false, false, username, password, rememberPassword: true, cacheFolder, token, manifestOnly: true));
+            _gameFolderStatusLabel.Text = L("SteamSigningIn");
+            UpdateRequiredFieldsStatus();
+            WriteLog(_gameFolderStatusLabel.Text);
+            try
+            {
+                await manifests.ConfirmSteamAccessAsync(selectedVersion.ManifestIds, _operationCancellation.Token);
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
+            {
+                throw new InvalidOperationException(LF("SteamAccessFailed", error.Message), error);
+            }
+            _operationCancellation.Token.ThrowIfCancellationRequested();
+            _steamAccessConfirmed = true;
+            UpdateRequiredFieldsStatus();
+            WriteLog(L("SteamAccessConfirmed"));
+
+            if (doomRootFolder is not null)
+            {
+                // Steam or another tool may have changed the installation since it was selected.
+                var catalog = _versions.ToArray();
+                var current = await Task.Run(() =>
+                {
+                    var version = IdentifyVersion(doomRootFolder, catalog, out long? size);
+                    return (version, size);
+                }, _operationCancellation.Token);
+                _operationCancellation.Token.ThrowIfCancellationRequested();
+                _installedExecutableSize = current.size;
+                if (current.version?.Name != sourceVersion?.Name)
+                {
+                    _installedVersion = current.version;
+                    RefreshDownpatchVersions();
+                    throw new InvalidOperationException(L("SourceVersionChanged"));
+                }
+            }
+
+            bool stagedRollback = !downloadAllFiles && !upgrade && createBackup;
             ManifestSelection? selection = null;
             _gameFolderStatusLabel.Text = L("ManifestPlanning");
             WriteLog(L("ManifestPlanning"));
@@ -379,9 +425,13 @@ public sealed partial class MainForm : Form
                 selection = await ManifestRollbackPlanner.PrepareAsync(manifests,
                     downloadAllFiles || interrupted ? null : sourceVersion?.ManifestIds,
                     selectedVersion.ManifestIds, downloadAllFiles ? null : doomRootFolder, required,
-                    message => WriteLogThreadSafe(LF("ManifestSourceFallback", message)), _operationCancellation.Token);
-                WriteLog(LF("ManifestSelectionLog", selection.Files.Length, selection.TargetFiles.Length,
-                    selection.SelectedBytes / 1_000_000_000d, selection.TargetBytes / 1_000_000_000d));
+                    message => WriteLogThreadSafe(LF("ManifestSourceFallback", message)), _operationCancellation.Token,
+                    deferRetainedHashes: stagedRollback);
+                if (selection.Files.Length == selection.TargetFiles.Length)
+                    WriteLog(LF("FullVersionSize", selection.TargetFiles.Length, selection.TargetBytes / 1_000_000_000d));
+                else
+                    WriteLog(LF("ManifestSelectionLog", selection.Files.Length, selection.TargetFiles.Length,
+                        selection.SelectedBytes / 1_000_000_000d));
             }
             catch (Exception error) when (downloadAllFiles && !reuseExistingOutput && !_operationCancellation.IsCancellationRequested &&
                 error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
@@ -390,27 +440,37 @@ public sealed partial class MainForm : Form
             }
             _operationCancellation.Token.ThrowIfCancellationRequested();
             ApplyLanguage();
-            if (!downloadAllFiles)
-            {
-                fileListPath = Path.Combine(Path.GetTempPath(), "EternalDownpatcher-" + Guid.NewGuid().ToString("N") + ".filelist.txt");
-                await File.WriteAllLinesAsync(fileListPath, selection!.Files,
-                    _operationCancellation.Token);
-                WriteLog($"Filelist: {fileListPath}");
-            }
-            WriteLog("Downloading with 16 parallel chunks in one Steam session.");
-            string[]? filesToApply = selection?.Files;
-            if (filesToApply is not null && selectedVersion.BuildId is not null)
-                filesToApply = filesToApply.Append(VersionReceiptName).ToArray();
+            _gameFolderStatusLabel.Text = L("CheckingOutputFolder");
+            WriteLog(_gameFolderStatusLabel.Text);
+            var filesToApply = selection?.Files.ToList();
+            if (selectedVersion.BuildId is not null) filesToApply?.Add(VersionReceiptName);
             var plan = new GameDownloadPlan(downloadAllFiles, createBackup, validateFiles, outputFolder, doomRootFolder,
                 selectedVersion.ManifestIds, filesToApply);
+
+            async Task FetchFilesAsync(string folder, string[]? remaining, bool verifyExisting, CancellationToken token)
+            {
+                if (remaining is { Length: 0 }) return;
+                if (remaining is not null)
+                {
+                    fileListPath ??= Path.Combine(Path.GetTempPath(), "EternalDownpatcher-" + Guid.NewGuid().ToString("N") + ".filelist.txt");
+                    await File.WriteAllLinesAsync(fileListPath, remaining, new System.Text.UTF8Encoding(false), token);
+                    WriteLog($"Filelist: {fileListPath}");
+                }
+                token.ThrowIfCancellationRequested();
+                _gameFolderStatusLabel.Text = L("StartingSteamDownload");
+                WriteLog(_gameFolderStatusLabel.Text);
+                await RunDepotDownloaderAsync(depotDownloaderPath, DepotIds, selectedVersion.ManifestIds,
+                    fileListPath, fileListPath is not null, verifyExisting, username,
+                    password, rememberPassword: true, folder, token);
+            }
+
+            directFilesMayHaveChanged = directUpdate;
             GameDownloadResult completed = await GameDownloadOperation.ExecuteAsync(plan,
                 async (folder, verifyExisting, token) =>
                 {
                     if (downloadAllFiles && selection is not null)
                         await Task.Run(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection, VersionReceiptName, token), token);
-                    await RunDepotDownloaderAsync(depotDownloaderPath, DepotIds, selectedVersion.ManifestIds,
-                        fileListPath, !downloadAllFiles, verifyExisting, _steamUsernameTextBox.Text.Trim(),
-                        _steamPasswordTextBox.Text, rememberPassword: true, folder, token);
+                    await FetchFilesAsync(folder, downloadAllFiles ? null : selection!.Files, verifyExisting, token);
                 },
                 async (folder, token) =>
                 {
@@ -424,13 +484,27 @@ public sealed partial class MainForm : Form
                     WriteLog(L("VerifyingDownload"));
                     Action<int, int, string> verificationProgress =
                         (count, total, path) => WriteLogThreadSafe(LF("VerifyDownloadFile", count, total, path));
-                    await Task.Run(() => directUpdate || downloadAllFiles
-                        ? DownloadedPayload.VerifyInstallationAsync(folder, selection, token, verificationProgress)
-                        : DownloadedPayload.VerifyAsync(folder, selection, token, verificationProgress), token);
-                    if (downloadAllFiles)
-                        await Task.Run(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection, VersionReceiptName, token), token);
-                    else if (!directUpdate)
-                        await Task.Run(() => DownloadedPayload.VerifyRetainedAsync(doomRootFolder!, selection, token), token);
+                    if (stagedRollback)
+                    {
+                        var repairs = await DownloadedPayload.VerifyStagedRollbackAsync(doomRootFolder!, folder, selection,
+                            async paths =>
+                            {
+                                await FetchFilesAsync(folder, paths, true, token);
+                                _gameFolderStatusLabel.Text = L("VerifyingDownload");
+                                WriteLog(_gameFolderStatusLabel.Text);
+                            }, token, verificationProgress);
+                        filesToApply!.AddRange(repairs);
+                    }
+                    else
+                    {
+                        await Task.Run(() => directUpdate || downloadAllFiles
+                            ? DownloadedPayload.VerifyInstallationAsync(folder, selection, token, verificationProgress)
+                            : DownloadedPayload.VerifyAsync(folder, selection, token, verificationProgress), token);
+                        if (downloadAllFiles)
+                            await Task.Run(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection, VersionReceiptName, token), token);
+                        else if (!directUpdate)
+                            await Task.Run(() => DownloadedPayload.VerifyRetainedAsync(doomRootFolder!, selection, token), token);
+                    }
                     await Task.Run(() =>
                     {
                         string downloadedExe = Path.Combine(folder, "DOOMEternalx64vk.exe");
@@ -451,9 +525,10 @@ public sealed partial class MainForm : Form
             WriteLog("Download completed.");
             if (downloadAllFiles)
             {
+                TrackFolder(outputFolder, preferred: false);
                 WriteLog("steam_appid.txt created.");
                 WriteLog("Download All Files completed successfully.");
-                MessageBox.Show(this, "Download All Files completed successfully.", "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                Dialogs.ShowInformation(this, "Download All Files completed successfully.");
                 return;
             }
             int copiedFiles = completed.AppliedFiles;
@@ -462,8 +537,9 @@ public sealed partial class MainForm : Form
             ApplyLanguage();
             if (directUpdate) WriteLog("Direct update completed in the selected game folder.");
             else WriteLog($"Completed. Files copied: {copiedFiles}");
-            WriteLog("Downpatch completed successfully.");
-            MessageBox.Show(this, "Downpatch completed successfully.", "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            string success = upgrade ? LF("UpgradeDone", selectedVersion.DisplayName) : "Downpatch completed successfully.";
+            WriteLog(success);
+            Dialogs.ShowInformation(this, success);
         }
         catch (OperationCanceledException)
         {
@@ -475,7 +551,7 @@ public sealed partial class MainForm : Form
             WriteLog($"ERROR: {exception.Message}");
             string message = directUpdate && FindPendingVersion(doomRootFolder!) is not null
                 ? exception.Message + "\n\n" + L("DirectInterrupted") : exception.Message;
-            MessageBox.Show(this, message, "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Dialogs.ShowError(this, message);
         }
         finally
         {
@@ -484,68 +560,70 @@ public sealed partial class MainForm : Form
                 try { File.Delete(fileListPath); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
+            _steamAccessConfirmed = false;
             _operationCancellation?.Dispose();
             _operationCancellation = null;
-            if (directUpdate && doomRootFolder is not null)
+            if (directFilesMayHaveChanged && doomRootFolder is not null)
             {
                 try { _installedVersion = DetectInstalledVersion(doomRootFolder); }
                 catch (Exception) { _installedVersion = null; }
                 RefreshDownpatchVersions();
-                ApplyLanguage();
             }
             SetRunningState(false);
+            if (!IsDisposed && !Disposing) ApplyLanguage();
         }
     }
 
-    private void SelectGameFolderButton_Click(object? sender, EventArgs e)
+    private Task SelectInstallationAsync(string selectedPath, bool manual) =>
+        _selectionTask = InspectSelectionAsync(selectedPath, manual, ++_selectionRequest);
+
+    private async Task InspectSelectionAsync(string selectedPath, bool manual, int request)
     {
-        using FolderBrowserDialog dialog = new()
-        {
-            Description = L("SelectGameFolder"),
-            InitialDirectory = _doomRootFolder ?? "",
-            UseDescriptionForTitle = true
-        };
-        if (dialog.ShowDialog(this) != DialogResult.OK)
-        {
-            return;
-        }
-
-        string selectedPath = Path.GetFullPath(dialog.SelectedPath);
-        if (!IsUsableGameFolder(selectedPath))
-        {
-            _doomRootFolder = null;
-            _installedVersion = null;
-            _gameFolderStatusLabel.Text = L("InvalidDoomRootFolderShort");
-            ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
-            RefreshDownpatchVersions();
-            UpdateRequiredFieldsStatus();
-            WriteLog($"ERROR: {L("InvalidFolderNoExe")}");
-            MessageBox.Show(this, L("InvalidFolderNoExe"), "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-
-        _doomRootFolder = selectedPath;
-        SaveGameFolder(selectedPath);
         try
         {
-            _installedVersion = DetectInstalledVersion(selectedPath);
+            // A catalog update can arrive while a large launcher file is being hashed.
+            while (!IsDisposed && !Disposing && request == _selectionRequest)
+            {
+                int revision = _catalogRevision;
+                var versions = _versions.ToArray();
+                var result = await Task.Run(() =>
+                {
+                    var found = IdentifyVersion(selectedPath, versions, out var size);
+                    var pending = size is null ? GameDownloadOperation.ReadPending(selectedPath) : null;
+                    bool usable = size.HasValue || (pending is not null && versions.Any(v => v.ManifestIds.SequenceEqual(pending)));
+                    return (found, size, usable);
+                });
+                if (IsDisposed || Disposing || request != _selectionRequest || _isRunning) return;
+                if (revision != _catalogRevision) continue;
+                if (!result.usable)
+                {
+                    if (manual) ShowErrorKey("InvalidFolderNoExe");
+                    return;
+                }
+                _doomRootFolder = selectedPath;
+                _installedVersion = result.found;
+                _installedExecutableSize = result.size;
+                if (manual) TrackFolder(selectedPath, preferred: true);
+                break;
+            }
         }
-        catch (Exception exception)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
-            _installedVersion = null;
-            RefreshDownpatchVersions();
-            ApplyLanguage();
-            ShowError(exception.Message);
+            if (!IsDisposed && !Disposing && request == _selectionRequest)
+            {
+                if (manual) ShowError(error.Message);
+                else WriteLog(error.Message);
+            }
             return;
         }
-
+        if (IsDisposed || Disposing || request != _selectionRequest) return;
         if (_installedVersion is null)
         {
             _gameFolderStatusLabel.Text = L("RootSelectedButVersionNotDetected");
             ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
             RefreshDownpatchVersions();
             WriteLog($"DOOM Eternal folder: {selectedPath}");
-            if (!IsDirectUpdate && FindPendingVersion(selectedPath) is null) OfferFullDownloadForUnknownVersion();
+            if (manual && _patchExistingRadioButton.Checked && !IsDirectUpdate && FindPendingVersion(selectedPath) is null) OfferFullDownloadForUnknownVersion();
             ApplyLanguage();
             return;
         }
@@ -558,23 +636,6 @@ public sealed partial class MainForm : Form
         ApplyLanguage();
     }
 
-    private void SelectDownpatchFolderButton_Click(object? sender, EventArgs e)
-    {
-        using FolderBrowserDialog dialog = new()
-        {
-            Description = "Select patch files folder",
-            UseDescriptionForTitle = true,
-            InitialDirectory = Directory.Exists(_downpatchFolderTextBox.Text) ? _downpatchFolderTextBox.Text : GetAppWorkingFolder()
-        };
-        if (dialog.ShowDialog(this) != DialogResult.OK)
-        {
-            return;
-        }
-
-        _downpatchFolderTextBox.Text = Path.GetFullPath(dialog.SelectedPath);
-        WriteLog($"Patch files folder: {_downpatchFolderTextBox.Text}");
-    }
-
     private bool IsDirectUpdate => !_downloadAllFilesRadioButton.Checked && !_userSettings.CreateBackup;
 
     private DownpatchVersion? FindPendingVersion(string folder)
@@ -583,36 +644,12 @@ public sealed partial class MainForm : Form
         return manifests is null ? null : _versions.FirstOrDefault(version => version.ManifestIds.SequenceEqual(manifests));
     }
 
-    private void SaveGameFolder(string folder)
-    {
-        if (!_userSettings.RememberGameFolder || _userSettings.GameFolder == folder) return;
-        _userSettings.GameFolder = folder;
-        if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
-    }
-
-    private void RestoreRememberedGameFolder()
-    {
-        if (!_userSettings.RememberGameFolder || string.IsNullOrWhiteSpace(_userSettings.GameFolder)) return;
-        try
-        {
-            string folder = _userSettings.GameFolder;
-            if (Path.IsPathFullyQualified(folder) && IsUsableGameFolder(folder))
-            {
-                _installedVersion = DetectInstalledVersion(folder);
-                _doomRootFolder = folder;
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
-        {
-            WriteLog(error.Message);
-        }
-    }
-
     private bool IsUsableGameFolder(string folder) => IsValidDoomRootFolder(folder) || FindPendingVersion(folder) is not null;
 
     private void UpdateBackupMode()
     {
         bool direct = IsDirectUpdate;
+        _selectGameFolderButton.Enabled = !_isRunning && (!_downloadAllFilesRadioButton.Checked);
         if (direct)
         {
             if (_savedOutputFolder is null)
@@ -637,28 +674,17 @@ public sealed partial class MainForm : Form
         if (direct) _folderLabel.Text = L("DirectGameFolder");
     }
 
-    private string GetDownloadConfirmation(DownpatchVersion version, bool standalone, bool createBackup)
-    {
-        if (standalone)
-            return "This will download a full standalone copy of the selected DOOM Eternal version.\n\nIt will not modify your selected Steam install.\n\nContinue?";
-        if (!createBackup)
-        {
-            return L("ManifestPreparationNotice") + "\n\n" + LF("NoBackupConfirmation", version.DisplayName, _doomRootFolder ?? "");
-        }
-        return L("ManifestPreparationNotice") + "\n\n" + L("BackupPatchConfirmation");
-    }
-
     private void SetRunningState(bool isRunning)
     {
         _isRunning = isRunning;
         UpdateActionButton();
-        _selectGameFolderButton.Enabled = !isRunning && !_downloadAllFilesRadioButton.Checked;
         _selectDownpatchFolderButton.Enabled = !isRunning;
-        _versionComboBox.Enabled = !isRunning;
+        UpdateVersionPicker();
         _steamUsernameTextBox.Enabled = !isRunning;
         _steamPasswordTextBox.Enabled = !isRunning;
         _downloadAllFilesRadioButton.Enabled = !isRunning;
         _patchExistingRadioButton.Enabled = !isRunning;
+        _upgradeRadioButton.Enabled = !isRunning;
         _validateFilesCheckBox.Enabled = !isRunning && !_downloadAllFilesRadioButton.Checked;
         _restoreBackupButton.Enabled = !isRunning;
         _openOutputFolderButton.Enabled = !isRunning;
@@ -670,18 +696,13 @@ public sealed partial class MainForm : Form
 
     private void DownloadMode_CheckedChanged(object? sender, EventArgs e)
     {
+        if (sender is not RadioButton { Checked: true }) return;
         bool standalone = _downloadAllFilesRadioButton.Checked;
-        if (_userSettings.DownloadAllFiles != standalone)
-        {
-            _userSettings.DownloadAllFiles = standalone;
-            if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
-        }
         if (standalone)
         {
             _folderLabel.Text = L("DownloadFolder");
             _validateFilesCheckBox.Checked = false;
             _validateFilesCheckBox.Enabled = false;
-            _selectGameFolderButton.Enabled = false;
             _gameFolderStatusLabel.Text = L("DownloadAllFilesStatus");
             ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
             WriteLog("Download All Files mode enabled.");
@@ -701,7 +722,7 @@ public sealed partial class MainForm : Form
             }
 
             ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
-            WriteLog("Patch existing install mode enabled.");
+            WriteLog(_upgradeRadioButton.Checked ? L("UpgradeEnabled") : "Patch existing install mode enabled.");
         }
 
         RefreshDownpatchVersions();
@@ -768,8 +789,11 @@ public sealed partial class MainForm : Form
         _versionDataFolder = Path.GetFullPath(folder);
         _versions.Clear();
         _versions.AddRange(versions);
-        if (_doomRootFolder is not null)
-            _installedVersion = DetectInstalledVersion(_doomRootFolder);
+        _catalogRevision++;
+        if (_installedVersion is not null)
+            _installedVersion = _versions.FirstOrDefault(v => v.ManifestIds.SequenceEqual(_installedVersion.ManifestIds));
+        if (_doomRootFolder is not null && _selectionTask.IsCompleted && !_isRunning)
+            _ = SelectInstallationAsync(_doomRootFolder, manual: false);
         RefreshDownpatchVersions();
         ApplyLanguage();
         WriteLog(LF("LoadedVersionsLog", _versions.Count));
@@ -938,7 +962,7 @@ public sealed partial class MainForm : Form
                 if (listData.ValueKind != JsonValueKind.Array || listData.GetArrayLength() > 64)
                     throw new InvalidDataException("Invalid verified rollback lists.");
                 verifiedLists = listData.Deserialize<VerifiedRollbackFileList[]>(new JsonSerializerOptions
-                    { PropertyNameCaseInsensitive = true }) ?? [];
+                { PropertyNameCaseInsensitive = true }) ?? [];
                 HashSet<string> sources = new(StringComparer.Ordinal);
                 foreach (VerifiedRollbackFileList list in verifiedLists)
                 {
@@ -1058,38 +1082,36 @@ public sealed partial class MainForm : Form
         {
             _versionComboBox.Items.Add(pending);
             _versionComboBox.SelectedIndex = 0;
-            return;
         }
-        if (_installedVersion is null || _downloadAllFilesRadioButton.Checked)
+        else if (_downloadAllFilesRadioButton.Checked || (!_upgradeRadioButton.Checked && _installedVersion is null))
         {
-            foreach (DownpatchVersion version in _versions)
-            {
-                _versionComboBox.Items.Add(version);
-            }
-
+            foreach (DownpatchVersion version in _versions) _versionComboBox.Items.Add(version);
             RestoreVersionSelection(selectedBefore);
-
-            return;
         }
-
-        int installedIndex = GetVersionIndex(_installedVersion.Name);
-        if (installedIndex <= 0)
+        else if (_installedVersion is not null && (!_upgradeRadioButton.Checked || _doomRootFolder is not null))
         {
-            _versionComboBox.SelectedIndex = -1;
-            WriteLog("No older downpatch versions are available.");
-            return;
+            int installedIndex = GetVersionIndex(_installedVersion.Name);
+            if (installedIndex >= 0)
+                for (int i = 0; i < _versions.Count; i++)
+                    if (IsTargetInDirection(i, installedIndex)) _versionComboBox.Items.Add(_versions[i]);
+            RestoreVersionSelection(selectedBefore);
+            WriteLog($"Detected installed version: {_installedVersion.DisplayName}");
+            WriteLog($"Available target versions: {_versionComboBox.Items.Count}");
         }
-
-        for (int i = 0; i < installedIndex; i++)
-        {
-            _versionComboBox.Items.Add(_versions[i]);
-        }
-
-        RestoreVersionSelection(selectedBefore);
-
-        WriteLog($"Detected installed version: {_installedVersion.DisplayName}");
-        WriteLog($"Available downpatch versions: {_versionComboBox.Items.Count}");
+        UpdateVersionPicker();
     }
+
+    private void UpdateVersionPicker()
+    {
+        bool enabled = !_isRunning && (!_upgradeRadioButton.Checked ||
+            (_doomRootFolder is not null && _versionComboBox.Items.Count > 0));
+        if (!enabled && _versionComboBox.DroppedDown) _versionComboBox.DroppedDown = false;
+        _versionComboBox.Enabled = enabled;
+        ApplyVersionPickerColors(GetThemePalette(_isDarkTheme));
+    }
+
+    private bool IsTargetInDirection(int target, int installed) =>
+        _upgradeRadioButton.Checked ? target > installed : target < installed;
 
     private int GetVersionIndex(string versionName)
     {
@@ -1105,19 +1127,24 @@ public sealed partial class MainForm : Form
 
     private DownpatchVersion? DetectInstalledVersion(string doomRootFolder)
     {
+        var found = IdentifyVersion(doomRootFolder, _versions, out _installedExecutableSize);
+        WriteLogThreadSafe($"DOOM Eternal folder: {doomRootFolder}");
+        if (_installedExecutableSize is long size) WriteLogThreadSafe($"Executable size: {size} bytes");
+        return found;
+    }
+
+    private static DownpatchVersion? IdentifyVersion(string doomRootFolder, IEnumerable<DownpatchVersion> versions, out long? executableSize)
+    {
         string exePath = Path.Combine(doomRootFolder, "DOOMEternalx64vk.exe");
-        _installedExecutableSize = null;
+        executableSize = null;
         if (!File.Exists(exePath))
         {
             return null;
         }
 
         long exeSize = new FileInfo(exePath).Length;
-        _installedExecutableSize = exeSize;
-        WriteLogThreadSafe($"DOOM Eternal executable: {exePath}");
-        WriteLogThreadSafe($"Executable size: {exeSize} bytes");
-        WriteLogThreadSafe($"Versions source: {FindVersionsJsonPath() ?? "not found"}");
-        DownpatchVersion[] candidates = _versions.Where(version =>
+        executableSize = exeSize;
+        DownpatchVersion[] candidates = versions.Where(version =>
             long.TryParse(version.Size, out long size) && size == exeSize).ToArray();
         if (candidates.Length <= 1)
             return candidates.SingleOrDefault();
@@ -1142,7 +1169,6 @@ public sealed partial class MainForm : Form
         if (matches.Length == 1) return matches[0];
         DownpatchVersion? steamVersion = DetectSteamSnapshot(doomRootFolder, candidates.Where(version => version.DetectionFiles is not { Length: > 0 }).ToArray());
         if (steamVersion is not null) return steamVersion;
-        WriteLogThreadSafe(L("AmbiguousBuild"));
         return null;
     }
 
@@ -1213,14 +1239,6 @@ public sealed partial class MainForm : Form
         { return null; }
     }
 
-    private void OfferFullDownloadForUnknownVersion()
-    {
-        string message = LF("UnknownVersionRecovery", _installedExecutableSize?.ToString() ?? "?", _versions.LastOrDefault()?.DisplayName ?? "?");
-        WriteLog(message.Replace("\n", " "));
-        if (MessageBox.Show(this, message, "EternalDownpatcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-            _downloadAllFilesRadioButton.Checked = true;
-    }
-
     private string BuildGeneratedFileListPath(DownpatchVersion targetVersion)
     {
         int targetIndex = GetVersionIndex(targetVersion.Name);
@@ -1254,7 +1272,7 @@ public sealed partial class MainForm : Form
         List<string> includedFileLists = [];
         WriteLog($"Target version: {targetVersion.DisplayName}");
         WriteLog($"Installed version: {_installedVersion!.DisplayName}");
-        if (string.Equals(targetVersion.Name, "1.0", StringComparison.OrdinalIgnoreCase) && FindRawFileListPath("1.1.0")is not null)
+        if (string.Equals(targetVersion.Name, "1.0", StringComparison.OrdinalIgnoreCase) && FindRawFileListPath("1.1.0") is not null)
         {
             includedFileLists.Add("1.1.0");
         }
@@ -1639,6 +1657,161 @@ internal static class VersionDataCache
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         catch (InvalidOperationException) { }
+    }
+}
+
+#endregion
+
+#region Installations
+
+
+public sealed partial class MainForm
+{
+    private readonly HashSet<string> _sessionFolders = new(StringComparer.OrdinalIgnoreCase);
+    private string[] _discoveredFolders = [];
+    private bool _readingFolders;
+    private Task _startupDiscovery = Task.CompletedTask;
+    private Task _selectionTask = Task.CompletedTask;
+    private int _selectionRequest;
+    private int _catalogRevision;
+
+    private string[] KnownFolders() => _sessionFolders
+        .Concat(_userSettings.RememberGameFolder ? _userSettings.KnownGameFolders ?? [] : [])
+        .Append(_userSettings.RememberGameFolder ? _userSettings.GameFolder : "").Append(_doomRootFolder ?? "").Where(path => !string.IsNullOrWhiteSpace(path))
+        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private async Task RefreshDiscoveredFoldersAsync()
+    {
+        var known = KnownFolders();
+        var paths = await Task.Run(() => SteamGameFolders.Find(SteamGameFolders.DefaultRoots(), known));
+        if (IsDisposed || Disposing) return;
+        _discoveredFolders = paths;
+    }
+
+    private async Task DiscoverAtStartupAsync()
+    {
+        int initialRequest = _selectionRequest;
+        await RefreshDiscoveredFoldersAsync();
+        if (IsDisposed || Disposing || _isRunning || _readingFolders || initialRequest != _selectionRequest) return;
+        string? remembered = _userSettings.RememberGameFolder ? _userSettings.GameFolder : null;
+        if (!string.IsNullOrWhiteSpace(remembered) && Path.IsPathFullyQualified(remembered))
+        {
+            await SelectInstallationAsync(remembered, manual: false);
+            if (IsDisposed || Disposing || _isRunning || _readingFolders || _doomRootFolder is not null ||
+                _selectionRequest != initialRequest + 1) return;
+        }
+        ApplyLanguage();
+    }
+
+    private void TrackFolder(string path, bool preferred)
+    {
+        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        _sessionFolders.Add(path);
+        if (!_userSettings.RememberGameFolder) return;
+        var known = (_userSettings.KnownGameFolders ?? []).Append(path).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (known.Length == (_userSettings.KnownGameFolders?.Length ?? 0) &&
+            (!preferred || string.Equals(path, _userSettings.GameFolder, StringComparison.OrdinalIgnoreCase))) return;
+        _userSettings.KnownGameFolders = known;
+        if (preferred) _userSettings.GameFolder = path;
+        if (!_saveSettings(_userSettings)) WriteLog(L("SettingsSaveFailed"));
+    }
+
+    private sealed record LocalCopy(string Folder, DownpatchVersion? Version);
+
+    private async Task<LocalCopy[]> ReadCopiesAsync(DownpatchVersion? requested = null)
+    {
+        await RefreshDiscoveredFoldersAsync();
+        var versions = _versions.ToArray();
+        var folders = _discoveredFolders;
+        return await Task.Run(() => folders.Select(folder =>
+        {
+            try
+            {
+                // Only an exact version match can offer an offline shortcut before signing in.
+                if (requested is not null && long.TryParse(requested.Size, out long size) &&
+                    new FileInfo(Path.Combine(folder, "DOOMEternalx64vk.exe")).Length != size)
+                    return new LocalCopy(folder, null);
+                var version = GameDownloadOperation.HasPending(folder) ? null : IdentifyVersion(folder, versions, out _);
+                return new LocalCopy(folder, version);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+            { return new LocalCopy(folder, null); }
+        }).ToArray());
+    }
+
+}
+
+#endregion
+
+#region SteamGameFolders
+
+
+internal static class SteamGameFolders
+{
+    internal static string[] DefaultRoots()
+    {
+        var roots = new List<string>();
+        foreach (var (key, value) in new[] {
+            (@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath"),
+            (@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+            (@"HKEY_LOCAL_MACHINE\SOFTWARE\Valve\Steam", "InstallPath") })
+        {
+            try { if (Registry.GetValue(key, value, null) is string path) roots.Add(path); }
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException) { }
+        }
+        roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam"));
+        return roots.ToArray();
+    }
+
+    private static string ReadMetadata(string path)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            if (file.Exists && file.Length <= 2 * 1024 * 1024) return File.ReadAllText(file.FullName);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return "";
+    }
+
+    internal static string[] Find(IEnumerable<string> roots, IEnumerable<string> known)
+    {
+        var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var games = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string root in roots.Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            libraries.Add(root);
+            foreach (string location in new[] { "steamapps", "config" })
+            {
+                string vdf = ReadMetadata(Path.Combine(root, location, "libraryfolders.vdf"));
+                foreach (Match pair in Regex.Matches(vdf, @"""(?:path|\d+)""\s+""([^""\r\n]+)""", RegexOptions.IgnoreCase))
+                {
+                    string library = pair.Groups[1].Value.Replace(@"\\", @"\");
+                    if (Path.IsPathFullyQualified(library)) libraries.Add(library);
+                }
+            }
+        }
+        foreach (string library in libraries)
+        {
+            string apps = Path.Combine(library, "steamapps");
+            string manifest = ReadMetadata(Path.Combine(apps, "appmanifest_782330.acf"));
+            string dir = Regex.Match(manifest, @"""installdir""\s+""([^""\r\n]+)""", RegexOptions.IgnoreCase).Groups[1].Value;
+            if (dir is "" or "." or ".." || dir.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) continue;
+            Add(Path.Combine(apps, "common", dir));
+        }
+        foreach (string path in known) Add(path);
+        return games.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+        void Add(string? path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return;
+                string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+                if (File.Exists(PathSafety.Resolve(folder, "DOOMEternalx64vk.exe"))) games.Add(folder);
+            }
+            catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException) { }
+        }
     }
 }
 

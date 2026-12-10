@@ -43,6 +43,14 @@ internal sealed class SteamManifestCache
         return paths;
     }
 
+    internal Task ConfirmSteamAccessAsync(IReadOnlyList<string> ids, CancellationToken token)
+    {
+        ValidateSnapshot(ids);
+        // Request the base depot in a fresh directory, even when every manifest is cached.
+        // DepotDownloader signs in before serving this manifest-only request.
+        return FetchAsync([new ManifestRequest(DepotIds[0], ids[0])], token);
+    }
+
     internal async Task<SteamManifest[]> SnapshotAsync(IReadOnlyList<string> ids, CancellationToken token)
     {
         string[] normalized = ids.Select(id => id?.Trim() ?? "").ToArray();
@@ -56,28 +64,31 @@ internal sealed class SteamManifestCache
             if (manifest is not null) _loaded[request] = manifest;
         }
         ManifestRequest[] missing = requests.Where(request => !_loaded.ContainsKey(request)).ToArray();
-        if (missing.Length > 0)
-        {
-            PathSafety.RejectLinks(_root); Directory.CreateDirectory(_root);
-            string staging = Path.Combine(_root, "download-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(staging);
-            try
-            {
-                // DepotDownloader accepts each depot only once per batch, even if we need two of its manifests
-                await _fetch(missing, staging, token);
-                foreach (ManifestRequest request in missing)
-                {
-                    token.ThrowIfCancellationRequested();
-                    string path = Path.Combine(staging, ".DepotDownloader", FileName(request));
-                    SteamManifest parsed = await Task.Run(() => SteamManifestReader.Load(path, request, token), token);
-                    byte[] bytes = await File.ReadAllBytesAsync(path, token);
-                    await SaveAsync(request, bytes, token);
-                    _loaded[request] = parsed;
-                }
-            }
-            finally { Cleanup(staging); }
-        }
+        if (missing.Length > 0) await FetchAsync(missing, token);
         return requests.Select(request => _loaded[request]).ToArray();
+    }
+
+    private async Task FetchAsync(IReadOnlyList<ManifestRequest> requests, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        PathSafety.RejectLinks(_root); Directory.CreateDirectory(_root);
+        string staging = Path.Combine(_root, "download-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            // DepotDownloader accepts each depot only once per batch, even if we need two of its manifests
+            await _fetch(requests, staging, token);
+            foreach (ManifestRequest request in requests)
+            {
+                token.ThrowIfCancellationRequested();
+                string path = Path.Combine(staging, ".DepotDownloader", FileName(request));
+                SteamManifest parsed = await Task.Run(() => SteamManifestReader.Load(path, request, token), token);
+                byte[] bytes = await File.ReadAllBytesAsync(path, token);
+                await SaveAsync(request, bytes, token);
+                _loaded[request] = parsed;
+            }
+        }
+        finally { Cleanup(staging); }
     }
 
     private SteamManifest? Find(ManifestRequest request, CancellationToken token)
@@ -135,7 +146,8 @@ internal sealed class SteamManifestCache
 internal static class ManifestRollbackPlanner
 {
     internal static async Task<ManifestSelection> PrepareAsync(SteamManifestCache cache, string[]? sourceIds, string[] targetIds,
-        string? game, string[] requiredPaths, Action<string> sourceUnavailable, CancellationToken token)
+        string? game, string[] requiredPaths, Action<string> sourceUnavailable, CancellationToken token,
+        bool deferRetainedHashes = false)
     {
         SteamManifest[] target = await cache.SnapshotAsync(targetIds, token);
         SteamManifest[]? source = null;
@@ -145,11 +157,11 @@ internal static class ManifestRollbackPlanner
             catch (Exception error) when (!token.IsCancellationRequested && error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
             { sourceUnavailable(error.Message); }
         }
-        return await Task.Run(() => Compare(source, target, game, requiredPaths, token), token);
+        return await Task.Run(() => Compare(source, target, game, requiredPaths, token, deferRetainedHashes), token);
     }
 
     internal static ManifestSelection Compare(SteamManifest[]? source, SteamManifest[] target, string? game,
-        string[] requiredPaths, CancellationToken token = default)
+        string[] requiredPaths, CancellationToken token = default, bool deferRetainedHashes = false)
     {
         Dictionary<string, ManifestFile> desired = Merge(target), current = source is null ? new(StringComparer.OrdinalIgnoreCase) : Merge(source);
         HashSet<string> required = requiredPaths.Select(SteamManifestReader.NormalizePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -161,7 +173,13 @@ internal static class ManifestRollbackPlanner
             if (!changed && game is not null)
             {
                 string path = PathSafety.Resolve(game, file.Path);
-                changed = !DownloadedPayload.Matches(path, file, token);
+                if (deferRetainedHashes)
+                {
+                    var local = new FileInfo(path);
+                    changed = !local.Exists || local.Length != file.Size;
+                }
+                else
+                    changed = !DownloadedPayload.Matches(path, file, token);
             }
             if (changed) selected.Add(file.Path);
         }
@@ -194,6 +212,9 @@ internal static class ManifestRollbackPlanner
         return files;
     }
 }
+
+#region SteamManifestReader
+
 
 internal sealed record ManifestFile(string Path, long Size, string Sha1);
 internal sealed record ManifestRequest(int DepotId, string ManifestId);
@@ -351,3 +372,5 @@ internal static class SteamManifestReader
         }
     }
 }
+
+#endregion

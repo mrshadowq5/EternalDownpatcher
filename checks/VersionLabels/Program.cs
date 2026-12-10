@@ -119,7 +119,7 @@ internal static class Checks
         string fileList = (string)Call(form, "FindRawFileListPath", "6.66.4")!;
         Assert(Path.GetFileName(fileList) == "6.66.4.txt", "Rev 3.1 no longer uses its original file list");
         typeof(MainForm).GetField("_installedVersion", Hidden)!.SetValue(form, loaded[loaded.Count - 1]);
-        fullDownload.Checked = false;
+        Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
         Call(form, "RefreshDownpatchVersions");
         Assert(combo.Items.Count == entries.Count - 1, "The Downpatch list has the wrong number of older versions");
         Assert(combo.Items.Cast<object>().All(v => Value<string>(v, "Name") != lastName), "Downpatch mode offered the version already installed");
@@ -132,12 +132,15 @@ internal static class Checks
         invalid["versions"]![0]!["displayName"] = " ";
         RejectCatalog(scratch, "blank", invalid);
         CheckCatalogUpdates(data, scratch);
-        CheckModePersistence(scratch);
+        CheckStartupMode(scratch);
+        CheckUpgradeTargets(scratch);
         CheckRequiredFields(scratch);
         CheckActionAndSeason();
         CheckAccountPreference(scratch);
-        CheckRememberGameFolder(scratch);
+        CheckGameFilePreferences(scratch);
+        CheckLibraryDiscovery(scratch);
         CheckUpdateDialog();
+        CheckLateAppUpdateCancellation();
         CheckUpdatePreviews();
         CheckUpdateButton(scratch);
         Task.Run(() => AppUpdateChecks.RunAsync(scratch)).GetAwaiter().GetResult();
@@ -153,29 +156,127 @@ internal static class Checks
         return folder;
     }
 
-    private static void CheckRememberGameFolder(string scratch)
+    private static void CheckLibraryDiscovery(string scratch)
+    {
+        string steam = Path.Combine(scratch, "Steam"), library = Path.Combine(scratch, "other library");
+        string apps = Directory.CreateDirectory(Path.Combine(library, "steamapps")).FullName;
+        string folder = Directory.CreateDirectory(Path.Combine(apps, "common", "DOOM Eternal")).FullName;
+        string old = Directory.CreateDirectory(Path.Combine(scratch, "separate 1.1")).FullName;
+        File.WriteAllText(Path.Combine(folder, "DOOMEternalx64vk.exe"), "steam game");
+        File.WriteAllText(Path.Combine(old, "DOOMEternalx64vk.exe"), "old");
+        Directory.CreateDirectory(Path.Combine(steam, "steamapps"));
+        string escaped = library.Replace(@"\", @"\\");
+        File.WriteAllText(Path.Combine(steam, "steamapps", "libraryfolders.vdf"),
+            "\"libraryfolders\" { \"1\" { \"path\" \"" + escaped + "\" \"apps\" { \"782330\" \"12345\" } } }");
+        string manifest = Path.Combine(apps, "appmanifest_782330.acf");
+        File.WriteAllText(manifest, "\"AppState\" { \"appid\" \"782330\" \"installdir\" \"DOOM Eternal\" }");
+        var paths = SteamGameFolders.Find([steam], [old, old + Path.DirectorySeparatorChar, folder, "nonexistent"]);
+        Assert(paths.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals([old, folder]), "Lost Steam or manually selected installation");
+        File.WriteAllText(manifest, "\"installdir\" \"..\"");
+        Assert(SteamGameFolders.Find([steam], []).Length == 0, "Invalid Steam install folder accepted");
+        using var form = NewCheckForm();
+        var prefs = Field<UserSettings>(form, "_userSettings");
+        prefs.RememberGameFolder = true;
+        Call(form, "TrackFolder", old, true);
+        Call(form, "TrackFolder", folder, false);
+        Assert(prefs.GameFolder == old && prefs.KnownGameFolders.ToHashSet().SetEquals([old, folder]),
+            "New standalone download replaced the preferred patch target");
+        var testVersion = JsonNode.Parse(File.ReadAllText(Path.Combine(Environment.CurrentDirectory, "data", "versions.json")))!;
+        testVersion["versions"]!.AsArray().First(v => v!["name"]!.GetValue<string>() == "1.1")!["size"] = "3";
+        string json = Path.Combine(WriteCatalog(scratch, "discovery-catalog", testVersion), "versions.json");
+        var catalog = Call(null, "ReadVersionsJson", json, true);
+        var detected = typeof(MainForm).GetMethod("IdentifyVersion", Hidden)!.Invoke(null, [old, catalog, null]);
+        Assert(detected != null && Value<string>(detected, "Name") == "1.1", "Did not identify the known 1.1 copy");
+        var page = (TaskDialogPage)Call(form, "BuildExistingCopyPage", "1.1", new string[] { old })!;
+        Assert(page.Heading?.Contains("1.1") == true && page.Buttons.Count == 3 && Equals(page.Buttons[0].Tag, old) &&
+            page.Buttons[1].Tag is true && page.Buttons[2] == TaskDialogButton.Cancel,
+            "The local-copy prompt did not offer open, create, and cancel without Steam sign-in");
+        Assert(Call(form, "BuildExistingCopyPage", "1.1", Array.Empty<string>()) is null, "Offered a nonexistent copy");
+        CheckRestoreAndConfirmation(form, old, (IList)catalog!, scratch);
+    }
+
+    private static void CheckRestoreAndConfirmation(MainForm form, string game, IList catalog, string scratch)
+    {
+        var versions = Field<IList>(form, "_versions");
+        versions.Clear();
+        foreach (var version in catalog) versions.Add(version);
+        WaitForUiTask((Task)Call(form, "SelectInstallationAsync", game, false)!);
+        Field<RadioButton>(form, "_upgradeRadioButton").Checked = true;
+        var picker = Field<ComboBox>(form, "_versionComboBox");
+        var targets = picker.Items.Cast<object>().ToArray();
+        Assert(targets.Length > 0, "The restore fixture has no upgrades");
+
+        string backup = Directory.CreateDirectory(Path.Combine(scratch, "invalid-restore")).FullName;
+        File.WriteAllText(Path.Combine(backup, PatchBackup.ManifestName), "{");
+        var restore = (Task)Call(form, "RestoreBackupFilesAsync", backup, game, false)!;
+        try { WaitForUiTask(restore); }
+        catch (JsonException) { }
+        Assert(restore.IsFaulted && Value<string>(Field<object>(form, "_installedVersion"), "Name") == "1.1" &&
+            picker.Enabled && picker.Items.Cast<object>().SequenceEqual(targets),
+            "An invalid backup hid valid upgrades or swallowed the restore error");
+
+        var prefs = Field<UserSettings>(form, "_userSettings");
+        foreach (var (language, question) in new[] { ("en", "Continue?"), ("ru", "Продолжить?"), ("es", "¿Continuar?") })
+        {
+            prefs.Language = language;
+            var message = (string)Call(form, "GetDownloadConfirmation", targets[0], true, false)!;
+            Assert(message.EndsWith(question, StringComparison.Ordinal), $"Wrong standalone confirmation in {language}");
+        }
+    }
+
+    private static void CheckLateAppUpdateCancellation()
+    {
+        var result = Dialogs.ShowProgress(null, "en", false, (_, token) =>
+        {
+            var staged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var dialog = Application.OpenForms.OfType<DepotDownloaderProgressForm>().Single();
+            dialog.BeginInvoke(new Action(() =>
+            {
+                staged.SetResult();
+                dialog.Controls.OfType<Button>().Single().PerformClick();
+                Assert(token.IsCancellationRequested, "The test did not cancel before the UI handled completion");
+            }));
+            return staged.Task;
+        }, out var error, appUpdate: true);
+        Assert(result == DialogResult.Cancel && error is null, "Late cancellation would launch the update installer");
+    }
+
+    private static void WaitForUiTask(Task task)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!task.IsCompleted && clock.Elapsed < TimeSpan.FromSeconds(15))
+        {
+            Application.DoEvents();
+            Thread.Sleep(1);
+        }
+        if (!task.IsCompleted) throw new TimeoutException("The asynchronous UI operation did not finish");
+        task.GetAwaiter().GetResult();
+    }
+
+    private static void CheckGameFilePreferences(string scratch)
     {
         string path = Path.Combine(scratch, "remember-game.json");
-        var prefs = new UserSettings { RememberGameFolder = true, GameFolder = Path.Combine(scratch, "game"), Language = "ru" };
+        string previous = Path.Combine(scratch, "game");
+        File.WriteAllText(path, JsonSerializer.Serialize(new { RememberGameFolder = false, GameFolder = previous, KnownGameFolders = new[] { previous }, Language = "ru" }));
+        var prefs = UserSettingsStore.Load(path);
         using var form = new MainForm(prefs, s => UserSettingsStore.Save(s, path));
-        Assert(Field<string>(form, "_doomRootFolder") == prefs.GameFolder, "The selected game folder was not restored");
-        using var dialog = new SettingsForm(prefs);
-        Assert(Field<CheckBox>(dialog, "_rememberGameFolder").Text == "Запоминать папку игры", "Missing localized remember-folder preference");
-        Assert(!Field<Button>(form, "_selectGameFolderButton").Enabled, "Full download should not require a game folder");
-        Field<CheckBox>(dialog, "_rememberGameFolder").Checked = false;
-        Call(dialog, "ShowLanguagePage");
-        Call(dialog, "ShowDownpatchPage");
-        Assert(prefs.RememberGameFolder, "Editing the dialog applied preferences before OK");
-        Call(form, "ApplySettings", dialog);
-        var restored = UserSettingsStore.Load(path);
-        Assert(!restored.RememberGameFolder && restored.GameFolder == "", "The game choices did not persist");
-        string offline = Path.Combine(scratch, "disconnected-drive", "game");
-        prefs.RememberGameFolder = true;
-        prefs.GameFolder = offline;
-        using var offlineForm = new MainForm(prefs, s => UserSettingsStore.Save(s, path));
-        using var offlineSettings = new SettingsForm(prefs);
-        Call(offlineForm, "ApplySettings", offlineSettings);
-        Assert(UserSettingsStore.Load(path).GameFolder == offline, "Saving settings discarded the temporarily unavailable game folder");
+        Assert(Field<string?>(form, "_doomRootFolder") is null, "Installation files were inspected in the form constructor");
+        var discovery = (Task)Call(form, "DiscoverAtStartupAsync")!;
+        WaitForUiTask(discovery);
+        Assert(Field<string?>(form, "_doomRootFolder") is null && ((string[])Call(form, "KnownFolders")!).Length == 0,
+            "Discovery restored a previously saved folder");
+        typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { previous });
+        Field<RadioButton>(form, "_upgradeRadioButton").Checked = true;
+        WaitForUiTask(Field<Task>(form, "_selectionTask"));
+        Assert(Field<string?>(form, "_doomRootFolder") is null && !Field<ComboBox>(form, "_versionComboBox").Enabled,
+            "Switching to Upgrade automatically picked the only installation");
+        Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
+        string other = Directory.CreateDirectory(Path.Combine(scratch, "newer-choice")).FullName;
+        File.WriteAllText(Path.Combine(other, "DOOMEternalx64vk.exe"), "different");
+        var first = (Task)Call(form, "SelectInstallationAsync", previous, true)!;
+        var last = (Task)Call(form, "SelectInstallationAsync", other, true)!;
+        WaitForUiTask(Task.WhenAll(first, last));
+        Assert(Field<string>(form, "_doomRootFolder") == other, "Stale inspection replaced the latest selected folder");
     }
 
     private static void CheckUpdateDialog()
@@ -530,33 +631,95 @@ internal static class Checks
         Assert(!Load().RememberSteamAccount && !File.ReadAllText(path).Contains("renamed-account"), "Turning off Remember Steam account name left the name in settings");
     }
 
-    private static void CheckModePersistence(string scratch)
+    private static void CheckStartupMode(string scratch)
     {
         string path = Path.Combine(scratch, "mode-settings.json");
-        File.WriteAllText(path, """{"CreateBackup":false,"Language":"ru"}""");
-        var load = typeof(UserSettingsStore).GetMethod("Load", Hidden, null, [typeof(string)], null)!;
-        var save = typeof(UserSettingsStore).GetMethod("Save", Hidden, null, [typeof(UserSettings), typeof(string)], null)!;
-        UserSettings Load() => (UserSettings)load.Invoke(null, [path])!;
-        int writes = 0;
-        bool Save(UserSettings settings) { writes++; return (bool)save.Invoke(null, [settings, path])!; }
-        MainForm Open() => (MainForm)Activator.CreateInstance(typeof(MainForm), Hidden, null, [Load(), (Func<UserSettings, bool>)Save], null)!;
-        using (MainForm first = Open())
+        foreach (string previous in new[] { "{}", """{"DownloadAllFiles":false}""",
+            """{"DownloadAllFiles":false,"UpgradeGame":true,"Language":"ru"}""" })
         {
-            Assert(Field<RadioButton>(first, "_downloadAllFilesRadioButton").Checked && writes == 0,
-                "An older settings file should open in Download All Files with no save on startup");
-            Field<RadioButton>(first, "_patchExistingRadioButton").Checked = true;
-            Assert(writes == 1 && !Load().DownloadAllFiles, "Switching to Downpatch did not save that mode exactly once");
+            File.WriteAllText(path, previous);
+            var settings = UserSettingsStore.Load(path);
+            int writes = 0;
+            using var form = new MainForm(settings, _ => { writes++; return true; });
+            Assert(Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked,
+                "A previous mode overrode Download All Files on startup");
+            foreach (string name in new[] { "_patchExistingRadioButton", "_upgradeRadioButton" })
+            {
+                var radio = Field<RadioButton>(form, name);
+                radio.Checked = true;
+                Assert(radio.Checked && !Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked,
+                    "Could not switch modes during the session");
+            }
+            Assert(writes == 0, "Switching modes wrote to the settings file");
         }
-        using (MainForm next = Open())
+    }
+
+    private static void CheckUpgradeTargets(string scratch)
+    {
+        using MainForm form = NewCheckForm();
+        var versions = Field<IList>(form, "_versions").Cast<object>().ToArray();
+        var combo = Field<ComboBox>(form, "_versionComboBox");
+        var upgrade = Field<RadioButton>(form, "_upgradeRadioButton");
+        var start = Field<Button>(form, "_startButton");
+        var fields = Field<Label>(form, "_requiredFieldsLabel");
+        var password = Field<TextBox>(form, "_steamPasswordTextBox");
+        Field<TextBox>(form, "_steamUsernameTextBox").Text = "fixture-user";
+        password.Text = "fixture-password";
+        upgrade.Checked = true;
+        Assert(!start.Enabled && fields.Text.Length == 0 &&
+            !(bool)Call(form, "UpdateRequiredFieldsStatus", false)!,
+            "Upgrade without a game folder must remain blocked without a misleading fields warning");
+        password.Clear();
+        Assert(fields.Text == MainForm.T("en", "RequiredFieldsMissing"), "Upgrade hid a missing Steam password");
+        password.Text = "fixture-password";
+        Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
+        typeof(MainForm).GetField("_doomRootFolder", Hidden)!.SetValue(form, scratch);
+        var installed = typeof(MainForm).GetField("_installedVersion", Hidden)!;
+        installed.SetValue(form, versions[1]);
+        upgrade.Checked = true;
+        var prefs = Field<UserSettings>(form, "_userSettings");
+        var modePanel = Field<Panel>(form, "_downloadModePanel");
+        foreach (var language in new[] { "ru", "es", "en" })
         {
-            Assert(Field<RadioButton>(next, "_patchExistingRadioButton").Checked && writes == 1,
-                "Expected Downpatch to reopen without another settings save");
-            Field<RadioButton>(next, "_downloadAllFilesRadioButton").Checked = true;
+            prefs.Language = language;
+            Call(form, "ApplyLanguage");
+            foreach (RadioButton button in modePanel.Controls)
+            {
+                int width = TextRenderer.MeasureText(button.Text, button.Font).Width;
+                Assert(button.Width >= width + button.LogicalToDeviceUnits(40), $"Mode label clipped in {language}: {button.Text}");
+            }
+            Assert(start.Text == upgrade.Text && upgrade.Text == MainForm.T(language, "Upgrade"),
+                "Upgrade button and mode use different actions");
         }
-        using MainForm last = Open();
-        Assert(Field<RadioButton>(last, "_downloadAllFilesRadioButton").Checked && writes == 2,
-            "The second restart lost the choice of Download All Files");
-        Assert(!Load().CreateBackup && Load().Language == "ru", "Saving the download mode changed another preference");
+        Assert(fields.Text == MainForm.T("en", "Ready"), "Available Upgrade did not restore the ready status");
+        Assert(combo.Enabled && combo.Items.Cast<object>().SequenceEqual(versions.Skip(2)) && start.Text == "Upgrade" && start.Enabled,
+            "Upgrade did not offer just newer catalog entries");
+        Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
+        Assert(combo.Items.Cast<object>().SequenceEqual(versions.Take(1)), "Downpatch lost its older targets");
+        var status = Field<Label>(form, "_gameFolderStatusLabel");
+        const string gamePath = @"C:\SteamLibrary\steamapps\common\DOOMEternal";
+        typeof(MainForm).GetField("_doomRootFolder", Hidden)!.SetValue(form, gamePath);
+        Call(form, "ApplyLanguage");
+        Assert(status.Text.EndsWith(@"…\common\DOOMEternal") && status is not LinkLabel &&
+            Field<ToolTip>(form, "_versionToolTip").GetToolTip(status) == gamePath,
+            "Downpatch should show a short folder caption with a full path tooltip");
+        typeof(MainForm).GetField("_doomRootFolder", Hidden)!.SetValue(form, scratch);
+        installed.SetValue(form, versions[^1]);
+        upgrade.Checked = true;
+        Assert(!combo.Enabled && combo.Items.Count == 0 && !start.Enabled, "Upgrade accepted an already-current game");
+        Assert(fields.Text.Length == 0 && status.Text == MainForm.T("en", "NoNewerVersion"),
+            "Fully updated game displayed a missing-fields warning");
+        installed.SetValue(form, null);
+        Call(form, "RefreshDownpatchVersions");
+        Call(form, "ApplyLanguage");
+        Assert(fields.Text.Length == 0 && status.Text == MainForm.T("en", "UpgradeUnknown"),
+            "Unknown installation displayed a missing-fields warning");
+        Assert(!combo.Enabled && combo.Items.Count == 0, "Upgrade accepted an unrecognized source");
+        Call(form, "SetRunningState", true);
+        Call(form, "SetRunningState", false);
+        Assert(!combo.Enabled, "Finishing an operation enabled an empty Upgrade list");
+        Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
+        Assert(combo.Enabled && combo.Items.Count == versions.Length, "Upgrade restricted standalone targets");
     }
 
     private static void CheckRequiredFields(string scratch)
@@ -619,6 +782,27 @@ internal static class Checks
         Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
         Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: download folder"),
             "Switching back to Download All Files should ask for a download folder");
+        output.Text = scratch;
+        Call(form, "SetRunningState", true);
+        var signedIn = typeof(MainForm).GetField("_steamAccessConfirmed", Hidden)!;
+        foreach (var (language, pending, confirmed) in new[]
+        {
+            ("en", "Signing in…", "Signed in to Steam"), ("ru", "Вход в Steam…", "Вход выполнен"),
+            ("es", "Iniciando sesión…", "Sesión iniciada")
+        })
+        {
+            settings.Language = language;
+            signedIn.SetValue(form, false);
+            Call(form, "ApplyLanguage");
+            Assert(status.Text == pending, "Waiting for Steam was displayed as ready in " + language);
+            signedIn.SetValue(form, true);
+            Call(form, "ApplyLanguage");
+            Assert(status.Text == confirmed, "Confirmed Steam sign-in was not displayed in " + language);
+        }
+        signedIn.SetValue(form, false);
+        Call(form, "SetRunningState", false);
+        Call(form, "ApplyLanguage");
+        Assert(status.Text == "Listo", "The form kept a Steam sign-in status after the operation");
     }
 
     private static void CheckDownloaderErrorsAndLog()
@@ -631,6 +815,11 @@ internal static class Checks
             new[] { "1" }, null, true, "fixture", true, Environment.CurrentDirectory, false])!;
         Assert(!start.UseShellExecute && !start.ArgumentList.Contains("-password") && start.RedirectStandardInput,
             "Expected the downloader to take the password through standard input");
+        var signIn = DepotDownloadCommand.Create(Environment.ProcessPath!, [782332], ["1"], null, false,
+            "fixture", true, Environment.CurrentDirectory, manifestOnly: true);
+        Assert(signIn.ArgumentList.Contains("-manifest-only") && signIn.ArgumentList.Contains("-username") &&
+            signIn.ArgumentList.Contains("-remember-password") && !signIn.ArgumentList.Contains("-password") &&
+            signIn.WorkingDirectory == start.WorkingDirectory, "Early sign-in must use only metadata and the same account storage as downloading");
         start.ArgumentList.Clear();
         if (string.Equals(Path.GetFileNameWithoutExtension(start.FileName), "dotnet", StringComparison.OrdinalIgnoreCase))
             start.ArgumentList.Add(typeof(Checks).Assembly.Location);

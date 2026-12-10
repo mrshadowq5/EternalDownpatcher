@@ -1,16 +1,5 @@
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.IO;
-using System.IO.Compression;
-using System.Linq;
-using System.Net.Http;
-using System.Text.Json;
-using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace EternalDownpatcher.WinForms;
@@ -25,7 +14,7 @@ public sealed partial class MainForm : Form
         _titleLabel.AutoSize = false;
         _titleLabel.Font = new Font("Bahnschrift", 14F, FontStyle.Bold);
         _titleLabel.TextAlign = ContentAlignment.MiddleLeft;
-        _titleLabel.SetBounds(12, 29, 300, 24);
+        _titleLabel.SetBounds(12, 13, 300, 24);
         _themeToggleButton.SetBounds(626, 10, 34, 28);
         _themeToggleButton.Click += ThemeToggleButton_Click;
         _settingsButton.SetBounds(672, 10, 34, 28);
@@ -36,25 +25,17 @@ public sealed partial class MainForm : Form
         _appUpdateButton.Click += AppUpdateButton_Click;
         _appUpdateButton.Visible = _appUpdateSupported;
 
-        _gameFolderStatusLabel.SetBounds(12, 55, 455, 22);
-        _gameFolderStatusLabel.Text = "DOOM Eternal root folder has not been selected.";
+        _gameFolderStatusLabel.SetBounds(12, 39, 455, 22);
+        _gameFolderStatusLabel.Text = "Doom Eternal root folder has not been selected.";
         _gameFolderStatusLabel.ForeColor = Color.Red;
         _gameFolderStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _gameFolderStatusLabel.AutoEllipsis = true;
         _selectGameFolderButton.SetBounds(472, 53, 236, 25);
         _selectGameFolderButton.Text = "Select DOOM Eternal Folder";
         _selectGameFolderButton.Click += SelectGameFolderButton_Click;
-        _versionLabel.Text = "Game Version *";
-        _versionLabel.AutoSize = false;
-        _versionLabel.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
-        _versionLabel.SetBounds(12, 92, 140, 20);
-        _loginLabel.Text = "Steam Account Name *";
-        _loginLabel.AutoSize = false;
-        _loginLabel.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
-        _loginLabel.SetBounds(160, 92, 160, 20);
-        _passwordLabel.Text = "Steam Password *";
-        _passwordLabel.AutoSize = false;
-        _passwordLabel.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
-        _passwordLabel.SetBounds(330, 92, 160, 20);
+        SetFieldLabel(_versionLabel, "Game Version *", 12, 140);
+        SetFieldLabel(_loginLabel, "Steam Account Name *", 160, 160);
+        SetFieldLabel(_passwordLabel, "Steam Password *", 330, 160);
         _versionComboBox.SetBounds(12, 114, 140, 25);
         _versionComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
         _versionComboBox.DrawMode = DrawMode.OwnerDrawFixed;
@@ -96,28 +77,23 @@ public sealed partial class MainForm : Form
         _startButton.Text = "Downpatch";
         _startButton.Font = new Font(Font, FontStyle.Bold);
         _startButton.Click += StartButton_Click;
-        _downloadModePanel.SetBounds(150, 216, 318, 34);
-        _downloadAllFilesRadioButton.SetBounds(0, 0, 165, 34);
-        _downloadAllFilesRadioButton.Text = "Download All Files";
-        _downloadAllFilesRadioButton.Font = new Font(Font, FontStyle.Bold);
-        _downloadAllFilesRadioButton.Cursor = Cursors.Hand;
-        _downloadAllFilesRadioButton.Checked = false;
-        _downloadAllFilesRadioButton.Enabled = true;
-        _downloadAllFilesRadioButton.CheckedChanged += DownloadMode_CheckedChanged;
+        _downloadModePanel.SetBounds(132, 216, 428, 34);
+        _downloadAllFilesRadioButton.SetBounds(0, 0, 158, 34);
+        _patchExistingRadioButton.SetBounds(164, 0, 137, 34);
+        _upgradeRadioButton.SetBounds(307, 0, 121, 34);
+        foreach (RadioButton mode in new[] { _downloadAllFilesRadioButton, _patchExistingRadioButton, _upgradeRadioButton })
+        {
+            mode.Font = _startButton.Font;
+            mode.Cursor = Cursors.Hand;
+            mode.CheckedChanged += DownloadMode_CheckedChanged;
+            mode.Paint += PaintModeRadioButton;
+            _downloadModePanel.Controls.Add(mode);
+        }
+        _validateFilesCheckBox.SetBounds(570, 221, 138, 24);
         var modeStatusFont = new Font(Font.FontFamily, 8.25F);
         _downloadAllFilesRadioButton.CheckedChanged += (_, _) =>
             _gameFolderStatusLabel.Font = _downloadAllFilesRadioButton.Checked ? modeStatusFont : Font;
         _gameFolderStatusLabel.Disposed += (_, _) => modeStatusFont.Dispose();
-        _downloadAllFilesRadioButton.Paint += PaintModeRadioButton;
-        _patchExistingRadioButton.SetBounds(173, 2, 145, 30);
-        _patchExistingRadioButton.Text = "Downpatch";
-        _patchExistingRadioButton.Font = new Font(Font, FontStyle.Bold);
-        _patchExistingRadioButton.Cursor = Cursors.Hand;
-        _patchExistingRadioButton.Paint += PaintModeRadioButton;
-        // Put both buttons in one panel so choosing one clears the other
-        _downloadModePanel.Controls.Add(_downloadAllFilesRadioButton);
-        _downloadModePanel.Controls.Add(_patchExistingRadioButton);
-        _validateFilesCheckBox.SetBounds(488, 221, 152, 24);
         _validateFilesCheckBox.Text = "Validate files";
         _validateFilesCheckBox.Font = Font;
         _validateFilesCheckBox.Cursor = Cursors.Hand;
@@ -146,39 +122,52 @@ public sealed partial class MainForm : Form
         _restoreBackupButton.Click += RestoreBackupButton_Click;
         _openOutputFolderButton.SetBounds(670, 418, 38, 28);
         _openOutputFolderButton.Click += OpenOutputFolderButton_Click;
-        Controls.Add(_titleLabel);
-        Controls.Add(_appUpdateButton);
-        Controls.Add(_themeToggleButton);
-        Controls.Add(_settingsButton);
-        Controls.Add(_gameFolderStatusLabel);
-        Controls.Add(_selectGameFolderButton);
-        Controls.Add(_versionLabel);
-        Controls.Add(_loginLabel);
-        Controls.Add(_passwordLabel);
-        Controls.Add(_versionComboBox);
-        Controls.Add(new InputFrame(_steamUsernameTextBox, _loginLabel));
-        Controls.Add(new InputFrame(_steamPasswordTextBox, _passwordLabel));
-        Controls.Add(_requiredFieldsLabel);
-        Controls.Add(_folderLabel);
-        Controls.Add(new InputFrame(_downpatchFolderTextBox, _folderLabel));
-        Controls.Add(_selectDownpatchFolderButton);
-        Controls.Add(_startButton);
-        Controls.Add(_downloadModePanel);
-        Controls.Add(_validateFilesCheckBox);
-        Controls.Add(_consoleLabel);
-        Controls.Add(_copyLogButton);
-        Controls.Add(_consoleBox);
-        Controls.Add(_restoreProgressBar);
-        Controls.Add(_restoreBackupButton);
-        Controls.Add(_openOutputFolderButton);
+        Controls.AddRange([
+            _titleLabel, _appUpdateButton, _themeToggleButton, _settingsButton,
+            _gameFolderStatusLabel, _selectGameFolderButton,
+            _versionLabel, _loginLabel, _passwordLabel, _versionComboBox,
+            new InputFrame(_steamUsernameTextBox, _loginLabel),
+            new InputFrame(_steamPasswordTextBox, _passwordLabel),
+            _requiredFieldsLabel, _folderLabel, new InputFrame(_downpatchFolderTextBox, _folderLabel),
+            _selectDownpatchFolderButton, _startButton, _downloadModePanel, _validateFilesCheckBox,
+            _consoleLabel, _copyLogButton, _consoleBox, _restoreProgressBar,
+            _restoreBackupButton, _openOutputFolderButton
+        ]);
 
-        foreach (Control control in Controls)
-        {
-            if (IsToolbarIcon(control))
-                control.Paint += PaintToolbarIcon;
-            else if (control == _validateFilesCheckBox)
-                control.Paint += PaintModeCheckBox;
-        }
+        foreach (var button in Controls.OfType<Button>().Where(IsToolbarIcon))
+            button.Paint += PaintToolbarIcon;
+        _validateFilesCheckBox.Paint += PaintModeCheckBox;
+    }
+
+    private static void SetFieldLabel(Label label, string text, int left, int width)
+    {
+        label.Text = text;
+        label.AutoSize = false;
+        label.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+        label.SetBounds(left, 92, width, 20);
+    }
+
+    #endregion
+
+    #region Actions
+
+    private void UpdateThemeToggleHint() =>
+        SetButtonHint(_themeToggleButton, L(_targetDarkTheme ? "SwitchToLightTheme" : "SwitchToDarkTheme"));
+
+    private void SetButtonHint(Button button, string text)
+    {
+        button.AccessibleName = text;
+        _versionToolTip.SetToolTip(button, text);
+    }
+
+    private void UpdateActionButton()
+    {
+        bool cancel = _isRunning && !_isRestoringBackup;
+        bool stopping = _operationCancellation?.IsCancellationRequested == true;
+        string action = _downloadAllFilesRadioButton.Checked ? "Download" : _upgradeRadioButton.Checked ? "Upgrade" : "Downpatch";
+        _startButton.Text = L(cancel ? (stopping ? "CancellingAction" : "CancelAction") : action);
+        _startButton.Enabled = _isRunning ? cancel && _operationCancellation != null && !stopping : _versions.Count > 0 && (!_upgradeRadioButton.Checked || GetSelectedVersion() is not null);
+        ApplyThemeToControl(_startButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
     }
 
     #endregion
@@ -196,17 +185,6 @@ public sealed partial class MainForm : Form
         return string.Format(L(key), args);
     }
 
-    private void SettingsButton_Click(object? sender, EventArgs e)
-    {
-        using SettingsForm settingsForm = new(_userSettings, this);
-        if (settingsForm.ShowDialog(this) != DialogResult.OK)
-        {
-            return;
-        }
-
-        ApplySettings(settingsForm);
-    }
-
     private void ApplySettings(SettingsForm settingsForm)
     {
         _userSettings.Language = settingsForm.SelectedLanguage;
@@ -214,11 +192,11 @@ public sealed partial class MainForm : Form
         _userSettings.ShowSeasonalSnow = settingsForm.ShowSeasonalSnow;
         _userSettings.RememberGameFolder = settingsForm.RememberGameFolder;
         _userSettings.GameFolder = settingsForm.RememberGameFolder ? _doomRootFolder ?? _userSettings.GameFolder : "";
+        _userSettings.KnownGameFolders = settingsForm.RememberGameFolder ? KnownFolders() : [];
         _userSettings.RememberSteamAccount = settingsForm.RememberSteamAccount;
         _userSettings.SteamAccountName = settingsForm.RememberSteamAccount ? _steamUsernameTextBox.Text.Trim() : "";
         if (!_saveSettings(_userSettings))
-            MessageBox.Show(this, L("SettingsSaveFailed"), "EternalDownpatcher",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Dialogs.ShowSettingsSaveWarning(this, L("SettingsSaveFailed"));
         RefreshDownpatchVersions();
         ApplyLanguage();
     }
@@ -232,6 +210,7 @@ public sealed partial class MainForm : Form
         _passwordLabel.Text = T(language, "SteamPassword");
         _downloadAllFilesRadioButton.Text = T(language, "DownloadAllFiles");
         _patchExistingRadioButton.Text = T(language, "PatchExistingMode");
+        _upgradeRadioButton.Text = T(language, "Upgrade");
         _validateFilesCheckBox.Text = T(language, "ValidateFiles");
         _consoleLabel.Text = T(language, "OutputLog");
         _copyLogButton.AccessibleName = T(language, "CopyLog");
@@ -257,21 +236,36 @@ public sealed partial class MainForm : Form
         }
         else if (_doomRootFolder is null)
         {
-            _gameFolderStatusLabel.Text = T(language, "RootNotSelected");
+            _gameFolderStatusLabel.Text = _discoveredFolders.Length > 1 ? LF("ChooseInstallation", _discoveredFolders.Length) : T(language, "RootNotSelected");
+        }
+        else if (_upgradeRadioButton.Checked && _versionComboBox.Items.Count == 0)
+        {
+            _gameFolderStatusLabel.Text = L(_installedVersion is null ? "UpgradeUnknown" : "NoNewerVersion");
         }
         else if (_installedVersion is not null)
         {
-            _gameFolderStatusLabel.Text = string.Format(T(language, "RootSelected"), _installedVersion.DisplayName);
+            _gameFolderStatusLabel.Text = string.Format(T(language, "RootSelected"), _installedVersion.DisplayName) + "  ·  " + ShortSourcePath(_doomRootFolder);
         }
         else
         {
             _gameFolderStatusLabel.Text = T(language, "RootSelectedButVersionNotDetected");
         }
 
+        if (!_downloadAllFilesRadioButton.Checked) _versionToolTip.SetToolTip(_gameFolderStatusLabel, _doomRootFolder);
         UpdateBackupMode();
         UpdateRequiredFieldsStatus();
     }
 
+    private static string ShortSourcePath(string folder)
+    {
+        string path = Path.TrimEndingDirectorySeparator(folder);
+        string? parent = Path.GetDirectoryName(path);
+        string? parentName = Path.GetFileName(parent);
+        if (string.IsNullOrEmpty(parentName)) return path;
+        return Path.Combine("…", parentName, Path.GetFileName(path));
+    }
+
     internal static string T(string language, string key) => UiText.Get(language, key);
+
     #endregion
 }

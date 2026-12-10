@@ -30,7 +30,9 @@ internal static class Checks
             throw new Exception("The test process kept running after the simulated crash");
         }
         Directory.CreateDirectory(Root);
+        await CheckSteamSignIn();
         await CheckSelection();
+        await CheckStagedRollback();
         CheckBackupChain();
         CheckCorruptBackup();
         CheckModifiedGame();
@@ -56,6 +58,7 @@ internal static class Checks
         Directory.CreateDirectory(path);
         return path;
     }
+
     private static void Write(string folder, string path, string value)
     {
         string full = Path.Combine(folder, path);
@@ -85,6 +88,56 @@ internal static class Checks
     private static SteamManifest[] Snapshot(params ManifestFile[] files) => SteamManifestCache.DepotIds
         .Select((id, index) => new SteamManifest(id, (index + 1).ToString(), index == 0 ? files : [])).ToArray();
 
+    private static async Task CheckSteamSignIn()
+    {
+        string cacheRoot = Folder("steam-sign-in");
+        var batches = new List<ManifestRequest[]>();
+        var cache = new SteamManifestCache(cacheRoot, [], (requests, staging, token) =>
+        {
+            batches.Add(requests.ToArray());
+            string directory = Directory.CreateDirectory(Path.Combine(staging, ".DepotDownloader")).FullName;
+            foreach (var request in requests)
+            {
+                using var metadata = new MemoryStream();
+                using var fields = new BinaryWriter(metadata);
+                fields.Write((byte)8); fields.Write7BitEncodedInt(request.DepotId);
+                fields.Write((byte)16); fields.Write7BitEncodedInt64(long.Parse(request.ManifestId));
+                fields.Write((byte)72); fields.Write7BitEncodedInt64(SteamManifestReader.Crc32(new byte[4], []));
+                using var manifest = new BinaryWriter(File.Create(Path.Combine(directory, $"{request.DepotId}_{request.ManifestId}.manifest")));
+                manifest.Write(0x71F617D0u); manifest.Write(0); // Empty file list
+                manifest.Write(0x1F4812BEu); manifest.Write((int)metadata.Length); manifest.Write(metadata.ToArray());
+                manifest.Write(0x1B81B817u); manifest.Write(0); // Signature section
+                manifest.Write(0x32C415ABu);
+            }
+            return Task.CompletedTask;
+        });
+
+        await cache.ConfirmSteamAccessAsync(Ids, default);
+        await cache.SnapshotAsync(Ids, default);
+        Assert(batches.Count == 2 && batches[0].Length == 1 && batches[0][0].DepotId == SteamManifestCache.DepotIds[0] &&
+            batches[1].Select(request => request.DepotId).SequenceEqual(SteamManifestCache.DepotIds.Skip(1)),
+            "Planning should reuse the base manifest obtained during sign-in");
+        await cache.ConfirmSteamAccessAsync(Ids, default);
+        Assert(batches.Count == 3 && batches[2].SequenceEqual(batches[0]),
+            "Cached manifests must not count as a new Steam sign-in");
+
+        var denied = new SteamManifestCache(cacheRoot, [], (_, _, _) => throw new InvalidOperationException("fixture: access denied"));
+        await RejectAsync<InvalidOperationException>(() => denied.ConfirmSteamAccessAsync(Ids, default),
+            "Cached manifests masked an unsuccessful login");
+        var skipped = new SteamManifestCache(cacheRoot, [], (_, _, _) => Task.CompletedTask);
+        await RejectAsync<IOException>(() => skipped.ConfirmSteamAccessAsync(Ids, default),
+            "A successful exit without the requested manifest was accepted");
+        using var stop = new CancellationTokenSource();
+        var cancelled = new SteamManifestCache(cacheRoot, [], (_, _, token) =>
+        {
+            stop.Cancel();
+            return Task.FromCanceled(token);
+        });
+        await RejectAsync<OperationCanceledException>(() => cancelled.ConfirmSteamAccessAsync(Ids, stop.Token),
+            "Cancelling sign-in must stop the operation");
+        Assert(!Directory.EnumerateDirectories(cacheRoot).Any(), "Sign-in left staging files after completion or cancellation");
+    }
+
     private static async Task CheckSelection()
     {
         string game = Folder("selection"), payload = Folder("selection-payload");
@@ -113,6 +166,63 @@ internal static class Checks
         cancel.Cancel();
         Reject<OperationCanceledException>(() => ManifestRollbackPlanner.Compare(target, target, game, [], cancel.Token),
             "The planner kept going after cancellation");
+    }
+
+    private static async Task CheckStagedRollback()
+    {
+        string game = Folder("staged-rollback"), output = Folder("staged-payload");
+        Write(game, "game.exe", "NEW");
+        Write(game, "healthy", "GOOD");
+        Write(game, "damaged", "BAD!");
+        Write(game, "removed", "KEEP");
+        var target = Snapshot(FileEntry("game.exe", "OLD"), FileEntry("healthy", "GOOD"),
+            FileEntry("damaged", "GOOD"), FileEntry("removed", "KEEP"), FileEntry("missing", "DATA"));
+        var selection = ManifestRollbackPlanner.Compare(target, target, game, ["game.exe"], deferRetainedHashes: true);
+        Assert(selection.Files.SequenceEqual(new[] { "game.exe", "missing" }), "The initial rollback plan read same-size files or skipped a missing file");
+        var applied = selection.Files.ToList();
+        var plan = new GameDownloadPlan(false, true, false, output, game, Ids, applied);
+        var result = await GameDownloadOperation.ExecuteAsync(plan, (folder, _, _) =>
+        {
+            Write(folder, "game.exe", "OLD");
+            Write(folder, "missing", "DATA");
+            File.Delete(Path.Combine(game, "removed"));
+            return Task.CompletedTask;
+        }, async (folder, token) =>
+        {
+            var repairs = await DownloadedPayload.VerifyStagedRollbackAsync(game, folder, selection, files =>
+            {
+                Assert(files.SequenceEqual(new[] { "damaged", "removed" }), "Rollback requested unrelated or missed damaged files");
+                Write(folder, "damaged", "GOOD");
+                Write(folder, "removed", "KEEP");
+                return Task.CompletedTask;
+            }, token);
+            applied.AddRange(repairs);
+        }, () => { }, _ => { }, _ => { }, default);
+        Assert(result.AppliedFiles == 4 && Read(game, "damaged") == "GOOD" && Read(game, "removed") == "KEEP",
+            "Late repairs did not reach the installation");
+        var none = await DownloadedPayload.VerifyStagedRollbackAsync(game, output, selection,
+            _ => throw new Exception("Clean retained files triggered a second download"), default);
+        Assert(none.Length == 0, "A clean installation required repairs");
+        PatchBackup.Restore(result.BackupFolder!, game);
+        Assert(Read(game, "damaged") == "BAD!" && Read(game, "game.exe") == "NEW" &&
+            !File.Exists(Path.Combine(game, "missing")) && !File.Exists(Path.Combine(game, "removed")),
+            "The backup did not cover the late repairs");
+
+        await RejectAsync<InvalidDataException>(() => DownloadedPayload.VerifyStagedRollbackAsync(game, output, selection, _ =>
+        {
+            Write(game, "healthy", "EDIT");
+            return Task.CompletedTask;
+        }, default), "Rollback ignored a concurrent change during the repair download");
+        Write(game, "healthy", "GOOD");
+        await RejectAsync<InvalidDataException>(() => DownloadedPayload.VerifyStagedRollbackAsync(game, output, selection, _ =>
+        {
+            Write(output, "damaged", "FAIL");
+            return Task.CompletedTask;
+        }, default), "A damaged repair payload passed verification");
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        await RejectAsync<OperationCanceledException>(() => DownloadedPayload.VerifyStagedRollbackAsync(game, output, selection,
+            _ => throw new Exception("Cancelled rollback requested a repair"), cancel.Token), "Cancelled verification continued");
     }
 
     private static void CheckBackupChain()

@@ -27,7 +27,7 @@ internal static class Program
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Dialogs.ShowError(null, error.Message);
             return;
         }
         Application.Run(new MainForm(settings, UserSettingsStore.Save));

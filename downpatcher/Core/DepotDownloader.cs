@@ -304,7 +304,7 @@ internal static class DepotDownloaderSetup
 
 #endregion
 
-#region Startup and update windows
+#region Startup and update checks
 
 internal static class DepotDownloaderStartup
 {
@@ -314,18 +314,15 @@ internal static class DepotDownloaderStartup
         if (DepotDownloaderSetup.FindInstalled(root, AppContext.BaseDirectory) is not null) return true;
         while (true)
         {
-            using DepotDownloaderProgressForm progress = new(settings.Language, settings.DarkMode,
+            DialogResult result = Dialogs.ShowProgress(null, settings.Language, settings.DarkMode,
                 async (status, cancellation) =>
                 {
                     using HttpClient client = DepotDownloaderSetup.CreateClient();
                     await DepotDownloaderSetup.PrepareAsync(root, client, status, cancellation);
-                });
-            DialogResult result = progress.ShowDialog();
+                }, out var error);
             if (result == DialogResult.OK) return true;
             if (result == DialogResult.Cancel) return false;
-            string message = string.Format(MainForm.T(settings.Language, "DepotDownloaderPrepareFailed"), progress.Error?.Message);
-            if (MessageBox.Show(message, MainForm.T(settings.Language, "DepotSetupTitle"),
-                MessageBoxButtons.RetryCancel, MessageBoxIcon.Error) != DialogResult.Retry) return false;
+            if (!Dialogs.RetryDepotSetup(settings.Language, error)) return false;
         }
     }
 }
@@ -387,17 +384,15 @@ public sealed partial class MainForm : Form
             string? installed = current is null ? null : DepotDownloaderSetup.GetInstalledVersion(current);
             // Check again in case another copy of the app or the user already installed the update
             if (!DepotDownloaderSetup.HasUpdate(installed, release)) return;
-            using DepotDownloaderUpdateForm prompt = new(_userSettings.Language, _isDarkTheme, installed, release);
-            if (prompt.ShowDialog(this) != DialogResult.OK) return;
-            using DepotDownloaderProgressForm progress = new(_userSettings.Language, _isDarkTheme,
+            if (!Dialogs.ConfirmDepotUpdate(this, _userSettings.Language, _isDarkTheme, installed, release)) return;
+            DialogResult result = Dialogs.ShowProgress(this, _userSettings.Language, _isDarkTheme,
                 async (status, cancellation) =>
                 {
                     using HttpClient client = DepotDownloaderSetup.CreateClient();
                     await DepotDownloaderSetup.InstallAsync(GetAppWorkingFolder(), release, client, status, cancellation);
-                });
-            DialogResult result = progress.ShowDialog(this);
+                }, out var error);
             if (result == DialogResult.OK) WriteLog(L("DepotUpdateSuccess"));
-            else if (result == DialogResult.Abort) ShowErrorKey("DepotDownloaderPrepareFailed", progress.Error?.Message ?? "");
+            else if (result == DialogResult.Abort) ShowErrorKey("DepotDownloaderPrepareFailed", error?.Message ?? "");
         }
         catch (Exception error) { ShowErrorKey("DepotDownloaderPrepareFailed", error.Message); }
         finally { _depotUpdatePromptOpen = false; }

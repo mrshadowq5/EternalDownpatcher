@@ -30,7 +30,7 @@ public sealed partial class MainForm : Form
     private readonly Label _loginLabel = new();
     private readonly Label _passwordLabel = new();
     private readonly Label _consoleLabel = new();
-    private readonly ComboBox _versionComboBox = new();
+    private readonly VersionComboBox _versionComboBox = new();
     private readonly ToolTip _versionToolTip = new();
     private readonly TextBox _steamUsernameTextBox = new();
     private readonly TextBox _steamPasswordTextBox = new();
@@ -41,6 +41,7 @@ public sealed partial class MainForm : Form
     private readonly ActionButton _copyLogButton = new(ButtonGlyph.Copy);
     private readonly Panel _downloadModePanel = new();
     private readonly RadioButton _downloadAllFilesRadioButton = new();
+    private readonly RadioButton _upgradeRadioButton = new();
     private readonly RadioButton _patchExistingRadioButton = new();
     private readonly CheckBox _validateFilesCheckBox = new();
     private string? _savedOutputFolder;
@@ -68,6 +69,7 @@ public sealed partial class MainForm : Form
     private DownpatchVersion? _installedVersion;
     private long? _installedExecutableSize;
     private bool _isRunning;
+    private bool _steamAccessConfirmed;
     private CancellationTokenSource? _operationCancellation;
     private static readonly int[] DepotIds = [782332, 782333, 782334, 782335, 782336, 782337, 782338, 782339];
     public MainForm() : this(UserSettingsStore.Load(), UserSettingsStore.Save)
@@ -86,7 +88,12 @@ public sealed partial class MainForm : Form
         _appUpdateRetry = appUpdateRetry;
         _userSettings = userSettings;
         _saveSettings = saveSettings;
-        Text = "EternalDownpatcher";
+        _isDarkTheme = userSettings.DarkMode;
+        var palette = GetThemePalette(_isDarkTheme);
+        BackColor = palette.FormBack;
+        ForeColor = palette.TextColor;
+        SuspendLayout();
+        Text = "Downpatcher (Eternal)";
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(720, 455);
         MinimumSize = new Size(736, 494);
@@ -105,18 +112,10 @@ public sealed partial class MainForm : Form
             _steamUsernameTextBox.Text = _userSettings.SteamAccountName;
         _steamUsernameTextBox.Leave += (_, _) => SaveAccountName();
         ConfigureThemeTransition();
-        _isDarkTheme = _userSettings.DarkMode;
         ApplyLanguage();
         ApplyTheme(_userSettings.DarkMode);
         LoadVersions();
-        RestoreRememberedGameFolder();
-        if (_userSettings.DownloadAllFiles)
-            _downloadAllFilesRadioButton.Checked = true;
-        else
-        {
-            _patchExistingRadioButton.Checked = true;
-            DownloadMode_CheckedChanged(null, EventArgs.Empty);
-        }
+        _downloadAllFilesRadioButton.Checked = true;
         WriteLog(L("WelcomeLog"));
         WriteLog(LF("VersionLog", AppVersion));
         WriteLog(L("SelectVersionLog"));
@@ -126,13 +125,16 @@ public sealed partial class MainForm : Form
         WriteLog(LF("DefaultPatchFolderLog", GetDefaultPatchFilesFolder()));
         _appUpdateTimer.Tick += InstallPendingAppUpdate;
         _depotUpdateTimer.Tick += ShowPendingDepotDownloaderUpdate;
+        ResumeLayout(performLayout: true);
         Shown += MainForm_Shown;
     }
 
     private async void MainForm_Shown(object? sender, EventArgs e)
     {
         ActiveControl = _startButton;
-        await Task.WhenAll(UpdateVersionDataAsync(), CheckDepotDownloaderUpdateAsync(), CheckAppUpdateAsync());
+        Refresh();
+        _startupDiscovery = DiscoverAtStartupAsync();
+        await Task.WhenAll(_startupDiscovery, UpdateVersionDataAsync(), CheckDepotDownloaderUpdateAsync(), CheckAppUpdateAsync());
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -215,14 +217,14 @@ public sealed partial class MainForm : Form
     private void ShowError(string message)
     {
         WriteLog($"ERROR: {message}");
-        MessageBox.Show(this, message, "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        Dialogs.ShowError(this, message);
     }
 
     private void ShowErrorKey(string key, params object[] args)
     {
         string message = LF(key, args);
         WriteLog($"ERROR: {message}");
-        MessageBox.Show(this, message, "EternalDownpatcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        Dialogs.ShowError(this, message);
     }
 
     private void WriteLogThreadSafe(string message)
@@ -247,69 +249,6 @@ public sealed partial class MainForm : Form
         _consoleBox.AppendText($"[{timestamp}] > {message}{Environment.NewLine}");
         _consoleBox.SelectionStart = _consoleBox.TextLength;
         _consoleBox.ScrollToCaret();
-    }
-
-    #endregion
-
-    #region Steam Guard requests
-
-    private Task<string?> RequestSteamGuardCodeAsync(CancellationToken cancellationToken)
-    {
-        TaskCompletionSource<string?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        void ShowPrompt()
-        {
-            if (cancellationToken.IsCancellationRequested || IsDisposed)
-            {
-                completion.TrySetCanceled();
-                return;
-            }
-            try
-            {
-                using SteamGuardForm dialog = new(_isDarkTheme, L("SteamGuardPrompt"),
-                    L("SteamGuardConfirm"), L("SteamGuardCancel"));
-                void ClosePrompt()
-                {
-                    try
-                    {
-                        if (dialog.IsHandleCreated && !dialog.IsDisposed)
-                            dialog.BeginInvoke(new Action(dialog.Close));
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // The user may have closed the dialog before cancellation reached it
-                    }
-                }
-                using CancellationTokenRegistration registration = cancellationToken.Register(ClosePrompt);
-                dialog.Shown += (_, _) =>
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                        dialog.Close();
-                };
-                DialogResult result = dialog.ShowDialog(this);
-                if (cancellationToken.IsCancellationRequested)
-                    completion.TrySetCanceled(cancellationToken);
-                else
-                    completion.TrySetResult(result == DialogResult.OK ? dialog.Code : null);
-            }
-            catch (Exception error)
-            {
-                completion.TrySetException(error);
-            }
-        }
-
-        try
-        {
-            if (InvokeRequired)
-                BeginInvoke(new Action(ShowPrompt));
-            else
-                ShowPrompt();
-        }
-        catch (InvalidOperationException)
-        {
-            completion.TrySetCanceled();
-        }
-        return completion.Task;
     }
 
     #endregion

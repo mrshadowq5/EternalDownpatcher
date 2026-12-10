@@ -1,17 +1,5 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.IO;
-using System.IO.Compression;
-using System.Linq;
-using System.Net.Http;
-using System.Text.Json;
-using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
@@ -26,8 +14,7 @@ public sealed partial class MainForm
         bool closedField = (e.State & DrawItemState.ComboBoxEdit) != 0;
         bool selected = (e.State & DrawItemState.Selected) != 0;
         Color background = !closedField && selected ? SystemColors.Highlight : _versionComboBox.BackColor;
-        Color foreground = !_versionComboBox.Enabled ? SystemColors.GrayText :
-            !closedField && selected ? SystemColors.HighlightText : _versionComboBox.ForeColor;
+        Color foreground = _versionComboBox.Enabled && !closedField && selected ? SystemColors.HighlightText : _versionComboBox.ForeColor;
         using var fill = new SolidBrush(background);
         e.Graphics.FillRectangle(fill, e.Bounds);
 
@@ -205,7 +192,16 @@ public sealed partial class MainForm
 
     private static ThemePalette LerpThemePalette(ThemePalette from, ThemePalette to, double amount)
     {
-        return new ThemePalette(LerpColor(from.FormBack, to.FormBack, amount), LerpColor(from.TextColor, to.TextColor, amount), LerpColor(from.MutedTextColor, to.MutedTextColor, amount), LerpColor(from.InputBack, to.InputBack, amount), LerpColor(from.InputFore, to.InputFore, amount), LerpColor(from.InputBorder, to.InputBorder, amount), LerpColor(from.ButtonBack, to.ButtonBack, amount), LerpColor(from.ButtonFore, to.ButtonFore, amount), LerpColor(from.ButtonHover, to.ButtonHover, amount), LerpColor(from.ButtonDown, to.ButtonDown, amount), LerpColor(from.ErrorColor, to.ErrorColor, amount), LerpColor(from.SuccessColor, to.SuccessColor, amount), LerpColor(from.LogBack, to.LogBack, amount), LerpColor(from.LogFore, to.LogFore, amount), LerpColor(from.AccentColor, to.AccentColor, amount));
+        Color Mix(Color a, Color b) => LerpColor(a, b, amount);
+        return new ThemePalette(
+            Mix(from.FormBack, to.FormBack), Mix(from.TextColor, to.TextColor),
+            Mix(from.MutedTextColor, to.MutedTextColor), Mix(from.InputBack, to.InputBack),
+            Mix(from.InputFore, to.InputFore), Mix(from.InputBorder, to.InputBorder),
+            Mix(from.ButtonBack, to.ButtonBack), Mix(from.ButtonFore, to.ButtonFore),
+            Mix(from.ButtonHover, to.ButtonHover), Mix(from.ButtonDown, to.ButtonDown),
+            Mix(from.ErrorColor, to.ErrorColor), Mix(from.SuccessColor, to.SuccessColor),
+            Mix(from.LogBack, to.LogBack), Mix(from.LogFore, to.LogFore),
+            Mix(from.AccentColor, to.AccentColor));
     }
 
     internal static Color LerpColor(Color from, Color to, double amount)
@@ -238,6 +234,7 @@ public sealed partial class MainForm
             ApplyThemeToControl(control, palette, dark);
         }
 
+        ApplyVersionPickerColors(palette);
         _consoleBox.BackColor = palette.LogBack;
         _consoleBox.ForeColor = palette.LogFore;
         ApplyStatusLabelColors(palette);
@@ -281,7 +278,11 @@ public sealed partial class MainForm
             button.FlatAppearance.BorderSize = 0;
             button.Cursor = Cursors.Hand;
             button.BackColor = palette.FormBack;
-            button.ForeColor = button == _appUpdateButton ? palette.SuccessColor : palette.TextColor;
+            button.ForeColor = palette.TextColor;
+            if (button == _appUpdateButton)
+                button.ForeColor = _availableAppRelease is null
+                    ? LerpColor(Color.FromArgb(112, 112, 112), palette.FormBack, 0.10)
+                    : palette.SuccessColor;
             button.FlatAppearance.MouseOverBackColor = LerpColor(palette.FormBack, button.ForeColor, 0.10);
             button.FlatAppearance.MouseDownBackColor = LerpColor(palette.FormBack, button.ForeColor, 0.19);
         }
@@ -333,8 +334,23 @@ public sealed partial class MainForm
         }
     }
 
+    private void ApplyVersionPickerColors(ThemePalette palette)
+    {
+        bool enabled = _versionComboBox.Enabled;
+        Color muted = LerpColor(palette.FormBack, palette.TextColor, 0.65);
+        _versionLabel.ForeColor = enabled ? palette.TextColor : muted;
+        _versionComboBox.ForeColor = enabled ? palette.InputFore : muted;
+        _versionComboBox.BackColor = enabled ? palette.InputBack : LerpColor(palette.FormBack, palette.InputBack, 0.5);
+    }
+
     private void ApplyStatusLabelColors(ThemePalette palette)
     {
+        if (_isRunning && !_isRestoringBackup)
+        {
+            _gameFolderStatusLabel.ForeColor = palette.TextColor;
+            _requiredFieldsLabel.ForeColor = _steamAccessConfirmed ? palette.SuccessColor : palette.TextColor;
+            return;
+        }
         _gameFolderStatusLabel.ForeColor = _isRestoringBackup ? palette.TextColor :
             IsPositiveStatus(_gameFolderStatusLabel.Text) ? palette.SuccessColor : palette.ErrorColor;
         _requiredFieldsLabel.ForeColor = IsPositiveStatus(_requiredFieldsLabel.Text) ? palette.SuccessColor : palette.ErrorColor;
@@ -435,30 +451,10 @@ public sealed partial class MainForm
         g.Restore(state);
     }
 
-    private void UpdateThemeToggleHint() =>
-        SetButtonHint(_themeToggleButton, L(_targetDarkTheme ? "SwitchToLightTheme" : "SwitchToDarkTheme"));
-
-    private void SetButtonHint(Button button, string text)
-    {
-        button.AccessibleName = text;
-        _versionToolTip.SetToolTip(button, text);
-    }
-
-    private void UpdateActionButton()
-    {
-        bool cancel = _isRunning && !_isRestoringBackup;
-        bool stopping = _operationCancellation?.IsCancellationRequested == true;
-        string action = _downloadAllFilesRadioButton.Checked ? "Download" : "Downpatch";
-        _startButton.Text = L(cancel ? (stopping ? "CancellingAction" : "CancelAction") : action);
-        _startButton.Enabled = _isRunning ? cancel && _operationCancellation != null && !stopping : _versions.Count > 0;
-        ApplyThemeToControl(_startButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
-    }
-
     #endregion
-}
 
-public sealed partial class MainForm
-{
+    #region Seasonal decorations
+
     private readonly HolidayTreeButton _tree = new();
     private readonly System.Windows.Forms.Timer _dateTimer = new();
     private readonly System.Windows.Forms.Timer _animationTimer = new() { Interval = 15 };
@@ -640,6 +636,8 @@ public sealed partial class MainForm
             base.Dispose(disposing);
         }
     }
+    #endregion
+
 }
 
 internal sealed class SnowOverlay : Control
@@ -895,6 +893,8 @@ internal sealed class LayeredSnowSurface : IDisposable
         IntPtr sourceDC, ref Point source, uint colorKey, ref BlendFunction blend, uint flags);
 }
 
+#region Buttons and input controls
+
 internal enum ButtonTone { Secondary, Primary, Selected, Quiet, Danger }
 internal enum ButtonGlyph { None, Copy, Folder, OpenFolder }
 
@@ -1137,3 +1137,52 @@ internal sealed class InputFrame : Panel
         base.Dispose(disposing);
     }
 }
+
+internal sealed class VersionComboBox : ComboBox
+{
+    protected override void OnEnabledChanged(EventArgs e)
+    {
+        SetStyle(ControlStyles.UserPaint, !Enabled);
+        base.OnEnabledChanged(e);
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (Enabled)
+        {
+            base.OnPaint(e);
+            return;
+        }
+
+        // Windows draws the native disabled arrow on a light system button even in the dark theme.
+        var bounds = ClientRectangle;
+        if (bounds.Width < 2 || bounds.Height < 2) return;
+        e.Graphics.Clear(BackColor);
+        using var border = new Pen(MainForm.LerpColor(BackColor, ForeColor, 0.4));
+        e.Graphics.DrawRectangle(border, 0, 0, bounds.Width - 1, bounds.Height - 1);
+        int inset = LogicalToDeviceUnits(4);
+        int arrowWidth = SystemInformation.VerticalScrollBarWidth;
+        var textBounds = Rectangle.FromLTRB(inset, 0, Math.Max(inset, bounds.Width - arrowWidth), bounds.Height);
+        TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, ForeColor,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        int center = bounds.Width - arrowWidth / 2 - 1;
+        int top = (bounds.Height - inset) / 2;
+        using var ink = new SolidBrush(ForeColor);
+        e.Graphics.FillPolygon(ink, new Point[] { new(center - inset, top), new(center + inset, top), new(center, top + inset) });
+    }
+}
+
+internal sealed class FlatCheckedListBox : CheckedListBox
+{
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        var state = e.State & ~DrawItemState.Selected;
+
+        base.OnDrawItem(new DrawItemEventArgs(
+            e.Graphics, e.Font, e.Bounds, e.Index,
+            state, ForeColor, BackColor));
+    }
+}
+
+#endregion

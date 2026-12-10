@@ -8,10 +8,10 @@ namespace EternalDownpatcher.WinForms;
 
 public sealed class UserSettings
 {
-    public bool DownloadAllFiles { get; set; } = true;
     public bool CreateBackup { get; set; } = true;
     public bool RememberGameFolder { get; set; }
     public string GameFolder { get; set; } = "";
+    public string[] KnownGameFolders { get; set; } = [];
     public bool DarkMode { get; set; }
     public bool ShowSeasonalSnow { get; set; } = true;
     public bool RememberSteamAccount { get; set; }
@@ -66,7 +66,7 @@ public static class UserSettingsStore
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(filePath))!);
 
-            if (!settings.RememberGameFolder) settings.GameFolder = "";
+            if (!settings.RememberGameFolder) { settings.GameFolder = ""; settings.KnownGameFolders = []; }
             if (!settings.RememberSteamAccount) settings.SteamAccountName = "";
             string json = JsonSerializer.Serialize(settings, new JsonSerializerOptions
             {
