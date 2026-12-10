@@ -482,7 +482,7 @@ internal static class Checks
         button.PerformClick();
         Assert(!button.Enabled && queries == 0, "Update started during a game operation");
         Call(form, "SetRunningState", false);
-        var startup = (Task)Call(form, "CheckAppUpdateAsync", false)!;
+        var startup = (Task)Call(form, "CheckAppUpdateAsync")!;
         button.PerformClick();
         button.PerformClick();
         Assert(queries == 1 && button.Visible && !button.Enabled, "Duplicate or hidden update check");
@@ -491,12 +491,13 @@ internal static class Checks
         var cooldown = Field<System.Windows.Forms.Timer>(form, "_appCheckCooldown");
         Assert(button.Visible && !button.Enabled && cooldown.Enabled && cooldown.Interval == 5000, "Missing five-second cooldown");
         button.PerformClick();
-        ((Task)Call(form, "CheckAppUpdateAsync", true)!).GetAwaiter().GetResult();
+        ((Task)Call(form, "CheckAppUpdateAsync")!).GetAwaiter().GetResult();
         Assert(queries == 1, "Repeated check during cooldown sent a request");
         Until(() => button.Enabled);
+        string logBeforeCheck = log.Text;
         button.PerformClick();
         Until(() => queries == 2 && button.Enabled);
-        Assert(log.Text.Contains(MainForm.T("ru", "AppUpdateNone")), "Missing manual check result");
+        Assert(log.Text == logBeforeCheck, "A manual check with no update changed the output log");
         button.PerformClick();
         Until(() => queries == 3 && button.Enabled);
         Assert(log.Text.Contains("503") && button.Visible, "Failed update check did not allow retry");
@@ -532,7 +533,7 @@ internal static class Checks
         owner = fresh;
         var freshButton = Field<Button>(fresh, "_appUpdateButton");
         Call(fresh, "SetRunningState", true);
-        startup = (Task)Call(fresh, "CheckAppUpdateAsync", false)!;
+        startup = (Task)Call(fresh, "CheckAppUpdateAsync")!;
         Until(() => startup.IsCompleted);
         freshButton.PerformClick();
         Assert(downloads == 2 && freshButton.Visible && !freshButton.Enabled, "Installing while the game job was active");

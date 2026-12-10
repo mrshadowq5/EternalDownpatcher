@@ -490,7 +490,7 @@ public sealed partial class MainForm
         if (!_appUpdateButton.Enabled) return;
         if (_availableAppRelease is null)
         {
-            await CheckAppUpdateAsync(manual: true);
+            await CheckAppUpdateAsync();
             return;
         }
         _appInstallRequested = true;
@@ -499,34 +499,25 @@ public sealed partial class MainForm
         InstallPendingAppUpdate(sender, e);
     }
 
-    private async Task CheckAppUpdateAsync(bool manual = false)
+    private async Task CheckAppUpdateAsync()
     {
         if (!_appUpdateSupported || _appUpdateCheck is not null || _appCheckCooldown.Enabled) return;
         using var cancellation = new CancellationTokenSource();
         _appUpdateCheck = cancellation;
         _appCheckCooldown.Start();
         RefreshAppUpdateButton();
-        if (manual) WriteLog(L("AppUpdateChecking"));
         try
         {
             using var client = _createAppUpdateClient();
-            bool limited = false;
             var release = await _appUpdateRetry.CheckAsync(token => AppUpdater.CheckAsync(client, AppVersion, token),
-                (until, willRetry) =>
-                {
-                    limited = !willRetry;
-                    WriteLog(LF(willRetry ? "AppUpdateRateLimited" : "AppUpdateRateLimitedAgain", until.ToLocalTime()));
-                },
+                (until, willRetry) => WriteLog(LF(willRetry ? "AppUpdateRateLimited" : "AppUpdateRateLimitedAgain", until.ToLocalTime())),
                 cancellation.Token, token => AppUpdater.CheckReleasePageAsync(client, AppVersion, token));
             if (cancellation.IsCancellationRequested || IsDisposed || Disposing) return;
             _availableAppRelease = release;
             if (release is not null)
                 WriteLog(LF("AppUpdateAvailable", release.Version));
             else
-            {
                 _appUpdateTimer.Stop();
-                if (manual && !limited) WriteLog(L("AppUpdateNone"));
-            }
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or
             System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
