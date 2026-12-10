@@ -129,9 +129,51 @@ internal static class AppUpdateChecks
         }
     }
 
+    private static async Task CheckPublicReleasePageAsync(string scratch)
+    {
+        const string releases = "https://github.com/mrshadowq5/EternalDownpatcher/releases";
+        const string name = "DEDownpatcher1.3.4-win-x64.zip";
+        string checksum = new string('a', 64);
+        string row = $"<li><a href=\"/mrshadowq5/EternalDownpatcher/releases/download/1.3.4/{name}\">zip</a><span>sha256:{checksum}</span></li>";
+        int api = 0, pages = 0;
+        using var client = new HttpClient(new Reply(() =>
+        {
+            bool tag = pages++ % 2 == 0;
+            string path = tag ? "/tag/1.3.4" : "/expanded_assets/1.3.4";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                RequestMessage = new HttpRequestMessage(HttpMethod.Get, releases + path),
+                Content = new StringContent(tag ? "" : row)
+            };
+        }));
+        var retry = new AppUpdateRetry(Path.Combine(scratch, "release-page-fallback"));
+        for (int launch = 0; launch < 2; launch++)
+        {
+            var result = await retry.CheckAsync(token =>
+            {
+                api++;
+                throw new AppUpdateRateLimitException(DateTimeOffset.UtcNow.AddMinutes(30));
+            }, (_, _) => throw new Exception("Waited despite a working public release page"), default,
+                token => AppUpdater.CheckReleasePageAsync(client, "1.3.3", token));
+            if (api != 1 || result?.Version != "1.3.4" || result.Sha256 != checksum || result.Download.AbsoluteUri != releases + "/download/1.3.4/" + name)
+                throw new Exception("Public release lookup failed during fresh or cached API cooldown");
+        }
+        row = row.Replace($"<span>sha256:{checksum}</span>", "") + $"<li><span>sha256:{checksum}</span></li>";
+        try
+        {
+            await AppUpdater.CheckReleasePageAsync(client, "1.3.3", default);
+            throw new Exception("Used another release asset's digest");
+        }
+        catch (InvalidDataException) { }
+        if (await AppUpdater.CheckReleasePageAsync(client, "1.3.4", default) is not null || pages != 7)
+            throw new Exception("Fetched assets or showed an update for the current version");
+        Console.WriteLine("PASS: verified release page fallback during new and cached API limits");
+    }
+
     internal static async Task RunAsync(string scratch)
     {
         await CheckRateLimitsAsync(scratch);
+        await CheckPublicReleasePageAsync(scratch);
         string install = Directory.CreateDirectory(Path.Combine(scratch, "app-update")).FullName;
         string number = MainForm.AppVersion;
         string name = $"DEDownpatcher{number}-win-x64.zip";
@@ -166,6 +208,9 @@ internal static class AppUpdateChecks
         })));
         using var stable = Metadata(false);
         using var beta = Metadata(true);
+        if (await AppUpdater.CheckAsync(stable, number + "-beta", default) is null ||
+            AppUpdater.IsNewerStable("1.4.0", "2.0-beta"))
+            throw new Exception("Incorrect stable update for a prerelease installation");
         var release = await AppUpdater.CheckAsync(stable, "1.3.4.0", default) ?? throw new Exception("Missed the new stable release");
         if (await AppUpdater.CheckAsync(beta, "1.3.4.0", default) is not null ||
             await AppUpdater.CheckAsync(stable, number, default) is not null)

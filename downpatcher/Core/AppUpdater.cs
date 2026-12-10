@@ -57,6 +57,40 @@ internal static class AppUpdater
         return null;
     }
 
+    internal static async Task<AppRelease?> CheckReleasePageAsync(HttpClient client, string installed, CancellationToken token)
+    {
+        string releases = $"https://github.com/{Repo}/releases";
+        using var latest = await client.GetAsync(releases + "/latest", HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+        if (latest.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        latest.EnsureSuccessStatusCode();
+        string prefix = releases + "/tag/";
+        string? address = latest.RequestMessage?.RequestUri?.AbsoluteUri;
+        if (address is null || !address.StartsWith(prefix, StringComparison.Ordinal))
+            throw new InvalidDataException("GitHub did not return the latest release tag.");
+        string tag = address[prefix.Length..];
+        if (!Regex.IsMatch(tag, @"\A[vV]?[0-9]+(?:\.[0-9]+){1,3}\z")) return null;
+        string number = tag.TrimStart('v', 'V');
+        if (!IsNewerStable(number, installed)) return null;
+
+        var assetsUri = new Uri($"{releases}/expanded_assets/{tag}");
+        using var assets = await client.GetAsync(assetsUri, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+        assets.EnsureSuccessStatusCode();
+        if (assets.RequestMessage?.RequestUri != assetsUri) throw new InvalidDataException("Unexpected release asset page.");
+        using var body = new MemoryStream();
+        await DepotDownloaderSetup.CopyResponseAsync(assets, body, 2 * 1024 * 1024, null, token).ConfigureAwait(false);
+        string name = $"DEDownpatcher{number}-win-x64.zip";
+        var download = new Uri($"{releases}/download/{tag}/{name}");
+        // Each list item describes one asset. Never borrow a checksum from a neighbouring download.
+        foreach (string row in Encoding.UTF8.GetString(body.ToArray()).Split("</li>"))
+        {
+            if (!row.Contains($"href=\"{download.AbsolutePath}\"", StringComparison.Ordinal)) continue;
+            var digest = Regex.Match(row, @">sha256:([a-fA-F0-9]{64})<");
+            if (!digest.Success) throw new InvalidDataException("Missing release archive SHA-256.");
+            return new(number, download, digest.Groups[1].Value, "");
+        }
+        return null;
+    }
+
     private static FileVersionInfo ReadVersionInfo(string path)
     {
         string full = Path.GetFullPath(path);
@@ -319,15 +353,35 @@ internal sealed class AppUpdateRateLimitException(DateTimeOffset retryAt) : Http
 internal sealed class AppUpdateRetry(string cacheFolder)
 {
     internal async Task<AppRelease?> CheckAsync(Func<CancellationToken, Task<AppRelease?>> check,
-        Action<DateTimeOffset, bool> reportLimit, CancellationToken token)
+        Action<DateTimeOffset, bool> reportLimit, CancellationToken token,
+        Func<CancellationToken, Task<AppRelease?>>? checkReleasePage = null)
     {
         var until = ReadDeadline();
         bool isRetry = until > DateTimeOffset.UtcNow;
-        if (isRetry) reportLimit(until, true);
+        bool enteringCooldown = isRetry;
 
         while (true)
         {
             token.ThrowIfCancellationRequested();
+            if (enteringCooldown)
+            {
+                enteringCooldown = false;
+                if (checkReleasePage is not null)
+                {
+                    try
+                    {
+                        using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        request.CancelAfter(TimeSpan.FromSeconds(20));
+                        return await checkReleasePage(request.Token);
+                    }
+                    catch (Exception ex) when (!token.IsCancellationRequested &&
+                        ex is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
+                    {
+                        // Keep the scheduled API retry if GitHub's release page is unavailable too.
+                    }
+                }
+                reportLimit(until, true);
+            }
             var delay = until - DateTimeOffset.UtcNow;
             if (delay > TimeSpan.Zero)
             {
@@ -353,9 +407,13 @@ internal sealed class AppUpdateRetry(string cacheFolder)
                 until = limit.RetryAt;
                 Remember(until);
                 token.ThrowIfCancellationRequested();
-                reportLimit(until, !isRetry);
-                if (isRetry) return null;
+                if (isRetry)
+                {
+                    reportLimit(until, false);
+                    return null;
+                }
                 isRetry = true;
+                enteringCooldown = true;
             }
         }
     }
@@ -395,7 +453,6 @@ internal sealed class AppUpdateRetry(string cacheFolder)
         return new DateTimeOffset(latest, TimeSpan.Zero);
     }
 }
-
 
 #endregion
 
@@ -460,7 +517,7 @@ public sealed partial class MainForm
                     limited = !willRetry;
                     WriteLog(LF(willRetry ? "AppUpdateRateLimited" : "AppUpdateRateLimitedAgain", until.ToLocalTime()));
                 },
-                cancellation.Token);
+                cancellation.Token, token => AppUpdater.CheckReleasePageAsync(client, AppVersion, token));
             if (cancellation.IsCancellationRequested || IsDisposed || Disposing) return;
             _availableAppRelease = release;
             if (release is not null)
