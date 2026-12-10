@@ -120,7 +120,7 @@ internal static class Checks
         Assert(Path.GetFileName(fileList) == "6.66.4.txt", "Rev 3.1 no longer uses its original file list");
         typeof(MainForm).GetField("_installedVersion", Hidden)!.SetValue(form, loaded[loaded.Count - 1]);
         Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
-        Call(form, "RefreshDownpatchVersions");
+        Call(form, "RefreshDownpatchVersions", true);
         Assert(combo.Items.Count == entries.Count - 1, "The Downpatch list has the wrong number of older versions");
         Assert(combo.Items.Cast<object>().All(v => Value<string>(v, "Name") != lastName), "Downpatch mode offered the version already installed");
 
@@ -832,6 +832,12 @@ internal static class Checks
         typeof(MainForm).GetField("_doomRootFolder", Hidden)!.SetValue(form, scratch);
         var installed = typeof(MainForm).GetField("_installedVersion", Hidden)!;
         installed.SetValue(form, versions[1]);
+        var log = Field<TextBox>(form, "_consoleBox");
+        string beforeSwitch = log.Text;
+        upgrade.Checked = true;
+        Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
+        Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
+        Assert(log.Text == beforeSwitch, "Switching download modes changed the output log");
         upgrade.Checked = true;
         var prefs = Field<UserSettings>(form, "_userSettings");
         var modePanel = Field<Panel>(form, "_downloadModePanel");
@@ -866,7 +872,7 @@ internal static class Checks
         Assert(fields.Text.Length == 0 && status.Text == MainForm.T("en", "NoNewerVersion"),
             "Fully updated game displayed a missing-fields warning");
         installed.SetValue(form, null);
-        Call(form, "RefreshDownpatchVersions");
+        Call(form, "RefreshDownpatchVersions", true);
         Call(form, "ApplyLanguage");
         Assert(fields.Text.Length == 0 && status.Text == MainForm.T("en", "UpgradeUnknown"),
             "Unknown installation displayed a missing-fields warning");

@@ -820,7 +820,6 @@ public sealed partial class MainForm : Form
             _validateFilesCheckBox.Enabled = false;
             _gameFolderStatusLabel.Text = L("DownloadAllFilesStatus");
             ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
-            WriteLog("Download All Files mode enabled.");
         }
         else
         {
@@ -837,10 +836,9 @@ public sealed partial class MainForm : Form
             }
 
             ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
-            WriteLog(_upgradeRadioButton.Checked ? L("UpgradeEnabled") : "Patch existing install mode enabled.");
         }
 
-        RefreshDownpatchVersions();
+        RefreshDownpatchVersions(logVersionDetails: false);
         ApplyLanguage();
     }
 
@@ -1188,7 +1186,7 @@ public sealed partial class MainForm : Form
             throw new InvalidDataException($"Invalid filelist path: {file}");
     }
 
-    private void RefreshDownpatchVersions()
+    private void RefreshDownpatchVersions(bool logVersionDetails = true)
     {
         string? selectedBefore = GetSelectedVersion()?.Name;
         _versionComboBox.Items.Clear();
@@ -1210,8 +1208,11 @@ public sealed partial class MainForm : Form
                 for (int i = 0; i < _versions.Count; i++)
                     if (IsTargetInDirection(i, installedIndex)) _versionComboBox.Items.Add(_versions[i]);
             RestoreVersionSelection(selectedBefore);
-            WriteLog($"Detected installed version: {_installedVersion.DisplayName}");
-            WriteLog($"Available target versions: {_versionComboBox.Items.Count}");
+            if (logVersionDetails)
+            {
+                WriteLog($"Detected installed version: {_installedVersion.DisplayName}");
+                WriteLog($"Available target versions: {_versionComboBox.Items.Count}");
+            }
         }
         UpdateVersionPicker();
     }
