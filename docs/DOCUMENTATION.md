@@ -8,7 +8,9 @@
 
 ## Choose a mode
 
-To try an older version and keep playing your current one, choose **Download All Files**. You'll get a second copy in its own folder. To change the version of a game you already have installed, choose **Downpatch**. The first launch starts in Download All Files mode. After that, the app remembers which mode you used last.
+To try an older version and keep playing your current one, choose **Download All Files**. You'll get a second copy in its own folder. To change the version of a game you already have installed, choose **Downpatch**. The app starts in **Download All Files** mode on every launch.
+
+Choose **Upgrade** to move a recognized installation to a newer build. The game-folder picker lists Steam installations and known copies. With **Reuse installed game files** enabled in **Settings → Game Files**, Upgrade and Download All Files check those copies for matching files before downloading.
 
 You'll need an internet connection, a Steam account that owns DOOM Eternal and disk space for the download. Before patching an installation, close the game, let Steam finish any updates and leave room for a backup.
 
@@ -30,10 +32,10 @@ To resume an interrupted download, pick **the same version and the same folder**
 ## Downpatch an installation
 
 1. Choose **Downpatch**, click **Select game folder** and open the folder containing `DOOMEternalx64vk.exe`. Once the app recognizes the installed version, pick an older one from the list.
-2. **Settings → Downpatcher → Create backup** is on by default. For your first patch with 1.3.4, choose an empty **Patch Files Folder**, such as `DOWNPATCH_FILES`. Keep the game and patch folders separate, with neither inside the other. You can reuse a patch folder prepared by 1.3.4 for later versions. If the app declines an old folder that already contains files, pick a fresh one.
+2. **Settings → Game Files → Back up files before patching** is on by default. For your first patch with 1.3.4, choose an empty **Patch Files Folder**, such as `DOWNPATCH_FILES`. Keep the game and patch folders separate, with neither inside the other. You can reuse a patch folder prepared by 1.3.4 for later versions. If the app declines an old folder that already contains files, pick a fresh one.
 3. Enter your Steam account name and password. Click **Downpatch**, check the details and confirm. The app verifies the download and the installed version, backs up the files it's about to replace and applies the patch. Wait for the completion message.
 
-Turning off **Create backup** makes the downloader write directly to the game folder. If that update stops partway through, run it again with the same target version and backups still off. Once a direct update finishes, Restore Backup can no longer use backups made before that update.
+Turning off **Back up files before patching** makes the downloader write directly to the game folder. If that update stops partway through, run it again with the same target version and backups still off. Once a direct update finishes, Restore Backup can no longer use backups made before that update.
 
 **Validate files** asks DepotDownloader to run an extra check, which can take longer. It stays on for direct updates. In Download All Files mode the checkbox is disabled. During a download or patch, the main button turns red and changes to **Cancel**. After clicking it, wait for the log to confirm cancellation.
 
@@ -43,7 +45,7 @@ Turning off **Create backup** makes the downloader write directly to the game fo
 
 Both modes use the account name you type when signing in to Steam. Your public profile name may be different. If Steam Guard sends an email or authenticator code, enter it in the window that opens. If Steam asks for mobile approval, confirm the sign-in in the Steam app. All eight game depots use the same DepotDownloader session.
 
-To fill in your account name on startup, open **Settings → Downpatcher**, turn on **Remember Steam account name** and click **OK**. To clear it, turn the option off and click **OK** again. Enter your password each session. When upgrading from an older release, the app clears obsolete sign-in fields from its settings and keeps your language, theme and backup choices. DepotDownloader manages its own Steam session. Steam Guard may ask you to sign in again on a later download.
+To fill in your account name on startup, open **Settings → Game Files**, turn on **Remember Steam account name** and click **OK**. To clear it, turn the option off and click **OK** again. Enter your password each session. When upgrading from an older release, the app clears obsolete sign-in fields from its settings and keeps your language, theme and backup choices. DepotDownloader manages its own Steam session. Steam Guard may ask you to sign in again on a later download.
 
 <a id="support"></a>
 

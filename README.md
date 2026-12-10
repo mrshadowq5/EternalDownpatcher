@@ -9,10 +9,13 @@ You **must own** [DOOM Eternal](https://store.steampowered.com/app/782330/DOOM_E
 
 ## User guide
 
+**Version 2.0** adds Upgrade mode, Steam library discovery and verified file reuse across installations. [Full changelog](.github/release-notes/2.0.md)
+
 Read the full guide: **[English](docs/DOCUMENTATION.md)** · **[Русский](docs/ru/DOCUMENTATION-RU.md)** · **[Español](docs/es/DOCUMENTATION-ES.md)**.
 
 - **[Separate copy](docs/DOCUMENTATION.md#separate):** select **Download All Files** (the default mode) to download a complete version into an empty folder. An existing installation is not required.
 - **[Existing installation](docs/DOCUMENTATION.md#existing):** select **Downpatch** to downpatch a recognized installation. Patch files are applied automatically after downloading, with a backup created first.
+- **Upgrade** updates a recognized installation to a newer catalog build. Choose the installation, pick a newer version and confirm the source and target. Backup and direct-update settings also apply to upgrades.
 
 The guide also covers [Steam sign-in and options](docs/DOCUMENTATION.md#steam), [backups and troubleshooting](docs/DOCUMENTATION.md#support), and choosing an output folder.
 
