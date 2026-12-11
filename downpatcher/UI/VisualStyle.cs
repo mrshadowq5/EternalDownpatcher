@@ -5,6 +5,18 @@ using System.Runtime.InteropServices;
 
 namespace EternalDownpatcher.WinForms;
 
+internal sealed class ModePanel : Panel
+{
+    internal ModePanel()
+    {
+        DoubleBuffered = true;
+        ResizeRedraw = true;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e) =>
+        WindowGradient.Paint(e.Graphics, this, BackColor);
+}
+
 internal sealed class WindowGradient
 {
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Form, WindowGradient> Cache = new();
@@ -440,7 +452,7 @@ public sealed partial class MainForm
         }
         else
         {
-            control.BackColor = control == _downloadModePanel ? Color.Transparent : palette.FormBack;
+            control.BackColor = palette.FormBack;
             control.ForeColor = palette.TextColor;
         }
 

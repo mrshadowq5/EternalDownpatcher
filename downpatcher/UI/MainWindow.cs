@@ -39,7 +39,7 @@ public sealed partial class MainForm : Form
     private readonly ActionButton _selectGameFolderButton = new();
     private readonly ActionButton _selectDownpatchFolderButton = new(ButtonGlyph.Folder);
     private readonly ActionButton _copyLogButton = new(ButtonGlyph.Copy);
-    private readonly Panel _downloadModePanel = new();
+    private readonly ModePanel _downloadModePanel = new();
     private readonly RadioButton _downloadAllFilesRadioButton = new();
     private readonly RadioButton _upgradeRadioButton = new();
     private readonly RadioButton _patchExistingRadioButton = new();
