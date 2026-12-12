@@ -40,8 +40,8 @@ internal sealed class WindowGradient
     private static readonly Color LightBase = MainForm.GetThemePalette(false).FormBack;
     private static readonly Color DarkLeft = MainForm.LerpColor(DarkBase, Color.Black, 0.09);
     private static readonly Color DarkRight = Color.FromArgb(DarkBase.R + 10, DarkBase.G + 10, DarkBase.B + 10);
-    private static readonly Color LightShade = MainForm.LerpColor(LightBase, Color.Black, 0.065);
-    private static readonly Color LightTint = MainForm.LerpColor(LightBase, Color.White, 0.45);
+    private static readonly Color LightShade = MainForm.LerpColor(LightBase, Color.Black, 0.045);
+    private static readonly Color LightTint = MainForm.LerpColor(LightBase, Color.White, 0.55);
 
     private WindowGradient(Form window) => window.Disposed += (_, _) => _tile?.Dispose();
 
@@ -70,7 +70,7 @@ internal sealed class WindowGradient
         {
             Color basis = window.BackColor;
             bool light = basis.GetBrightness() > 0.5f;
-            left = MainForm.LerpColor(basis, Color.Black, light ? 0.06 : 0.035);
+            left = MainForm.LerpColor(basis, Color.Black, light ? 0.04 : 0.035);
             int lift = light ? 17 : 9;
             right = Color.FromArgb(Math.Min(255, basis.R + lift), Math.Min(255, basis.G + lift), Math.Min(255, basis.B + lift));
         }
@@ -318,20 +318,20 @@ public sealed partial class MainForm
 
         Color ink = Color.FromArgb(39, 49, 57);
         return new ThemePalette(
-            FormBack: Color.FromArgb(202, 207, 211),
+            FormBack: Color.FromArgb(229, 234, 238),
             TextColor: ink,
             MutedTextColor: Color.FromArgb(69, 79, 88),
-            InputBack: Color.FromArgb(226, 230, 232),
+            InputBack: Color.FromArgb(249, 251, 253),
             InputFore: ink,
-            InputBorder: Color.FromArgb(155, 168, 179),
-            ButtonBack: Color.FromArgb(188, 197, 204),
+            InputBorder: Color.FromArgb(167, 181, 194),
+            ButtonBack: Color.FromArgb(215, 224, 232),
             ButtonFore: ink,
-            ButtonHover: Color.FromArgb(177, 190, 199),
-            ButtonDown: Color.FromArgb(164, 180, 192),
+            ButtonHover: Color.FromArgb(203, 215, 225),
+            ButtonDown: Color.FromArgb(190, 205, 217),
             ErrorColor: Color.FromArgb(143, 52, 55),
             SuccessColor: Color.FromArgb(43, 93, 71),
-            LogBack: Color.FromArgb(52, 61, 68),
-            LogFore: Color.FromArgb(222, 228, 232),
+            LogBack: Color.FromArgb(68, 78, 87),
+            LogFore: Color.FromArgb(241, 245, 248),
             AccentColor: Color.FromArgb(48, 92, 124));
     }
 

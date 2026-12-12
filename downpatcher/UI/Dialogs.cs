@@ -614,7 +614,7 @@ public sealed class SettingsForm : Form
     private void SetColors()
     {
         var theme = MainForm.GetThemePalette(_darkMode);
-        Color Shade(Color color) => MainForm.LerpColor(color, Color.Black, _darkMode ? 0.26 : 0.10);
+        Color Shade(Color color) => MainForm.LerpColor(color, Color.Black, _darkMode ? 0.26 : 0.04);
         _palette = theme with
         {
             FormBack = Shade(theme.FormBack),
