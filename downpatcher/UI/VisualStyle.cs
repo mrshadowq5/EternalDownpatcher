@@ -502,14 +502,14 @@ public sealed partial class MainForm
             return;
         }
         _gameFolderStatusLabel.ForeColor = _isRestoringBackup ? palette.TextColor :
-            IsPositiveStatus(_gameFolderStatusLabel.Text) ? palette.SuccessColor : palette.ErrorColor;
+            (_downloadAllFilesRadioButton.Checked || IsPositiveStatus(_gameFolderStatusLabel.Text)) ? palette.SuccessColor : palette.ErrorColor;
         _requiredFieldsLabel.ForeColor = IsPositiveStatus(_requiredFieldsLabel.Text) ? palette.SuccessColor : palette.ErrorColor;
     }
 
     private static bool IsPositiveStatus(string text)
     {
         string value = text.ToLowerInvariant();
-        return value.Contains("ready") || value.Contains("готово") || value.Contains("listo") || value.Contains("root selected") || value.Contains("папка выбрана") || value.Contains("carpeta seleccionada") || value.Contains("download all files mode") || value.Contains("режим download all files") || value.Contains("modo download all files") || value.Contains("installed version") || value.Contains("установленная версия") || value.Contains("versión instalada");
+        return value.Contains("ready") || value.Contains("готово") || value.Contains("listo") || value.Contains("root selected") || value.Contains("папка выбрана") || value.Contains("carpeta seleccionada") || value.Contains("installed version") || value.Contains("установленная версия") || value.Contains("versión instalada");
     }
 
     private void ThemeToggleButton_Click(object? sender, EventArgs e)
@@ -1314,7 +1314,6 @@ internal sealed class InputFrame : Panel
     private readonly TextBox _editor;
     private readonly Label _label;
     private MainForm.ThemePalette _palette;
-    private bool _hovered;
 
     internal InputFrame(TextBox editor, Label label)
     {
@@ -1329,14 +1328,8 @@ internal sealed class InputFrame : Panel
         editor.AutoSize = false;
         editor.AccessibleName = label.Text;
         label.TextChanged += UpdateAccessibleName;
-        editor.GotFocus += Repaint;
-        editor.LostFocus += Repaint;
         editor.EnabledChanged += UpdateColors;
         editor.ReadOnlyChanged += UpdateColors;
-        MouseEnter += EnterField;
-        editor.MouseEnter += EnterField;
-        MouseLeave += LeaveField;
-        editor.MouseLeave += LeaveField;
         Controls.Add(editor);
     }
 
@@ -1355,9 +1348,6 @@ internal sealed class InputFrame : Panel
     }
 
     private void UpdateAccessibleName(object? sender, EventArgs e) => _editor.AccessibleName = _label.Text;
-    private void Repaint(object? sender, EventArgs e) => Invalidate();
-    private void EnterField(object? sender, EventArgs e) { _hovered = true; Invalidate(); }
-    private void LeaveField(object? sender, EventArgs e) { _hovered = false; Invalidate(); }
 
     protected override void OnLayout(LayoutEventArgs e)
     {
@@ -1378,8 +1368,6 @@ internal sealed class InputFrame : Panel
     {
         Color fill = _editor.BackColor;
         Color border = MainForm.LerpColor(fill, _palette.InputBorder, _editor.Enabled ? 0.78 : 0.42);
-        if (_editor.Focused) border = _palette.AccentColor;
-        else if (_hovered && _editor.Enabled) border = MainForm.LerpColor(border, _palette.AccentColor, 0.5);
         ActionButton.PaintSurface(e.Graphics, this, fill, border, Color.Empty);
     }
 
