@@ -104,11 +104,16 @@ public sealed partial class MainForm
 
     private void SelectDownpatchFolderButton_Click(object? sender, EventArgs e)
     {
+        if (!_downloadAllFilesRadioButton.Checked)
+        {
+            SelectGameFolderButton_Click(sender, e);
+            return;
+        }
         var initial = Directory.Exists(_downpatchFolderTextBox.Text) ? _downpatchFolderTextBox.Text : GetAppWorkingFolder();
-        var path = SelectFolder("Select patch files folder", initial);
+        var path = SelectFolder(L("DownloadFolder"), initial);
         if (path is null) return;
         _downpatchFolderTextBox.Text = path;
-        WriteLog($"Patch files folder: {_downpatchFolderTextBox.Text}");
+        WriteLog($"Download folder: {_downpatchFolderTextBox.Text}");
     }
 
     private async void SelectGameFolderButton_Click(object? sender, EventArgs e)
@@ -175,9 +180,9 @@ public sealed partial class MainForm
     private void ShowRestoreCompleted(bool completeBackup) =>
         Dialogs.ShowInformation(this, completeBackup ? L("BackupRestored") : L("BackupRestored") + "\n\n" + L("LegacyBackupWarning"));
 
-    private bool ConfirmCreateFolder(bool downloadAllFiles) =>
-        MessageBox.Show(this, downloadAllFiles ? L("DownloadFolderDoesNotExistCreate") : L("PatchFolderDoesNotExistCreate"),
-            downloadAllFiles ? L("CreateDownloadFolder") : L("CreatePatchFolder"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+    private bool ConfirmCreateFolder() =>
+        MessageBox.Show(this, L("DownloadFolderDoesNotExistCreate"), L("CreateDownloadFolder"),
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
 
     private bool ConfirmDownload(DownpatchVersion version, bool standalone, bool createBackup, bool upgrade) =>
         MessageBox.Show(this, GetDownloadConfirmation(version, standalone, createBackup),
@@ -349,16 +354,11 @@ public sealed class SettingsForm : Form
         }
     }
 
-    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
-    private static extern bool ReadSystemParameter(uint action, uint parameter, out int value, uint flags);
-
     private bool _animateOpening;
 
     protected override void OnLoad(EventArgs e)
     {
-        const uint getClientAreaAnimation = 0x1042;
-        _animateOpening = Opacity == 1 && !SystemInformation.HighContrast &&
-            ReadSystemParameter(getClientAreaAnimation, 0, out int enabled, 0) && enabled != 0;
+        _animateOpening = Opacity == 1 && WindowMotion.Enabled;
         if (_animateOpening) Opacity = 0;
         base.OnLoad(e);
     }
@@ -419,12 +419,13 @@ public sealed class SettingsForm : Form
         if (_windowMotionStarted != 0)
         {
             bool closing = _pendingResult != DialogResult.None;
-            double t = Math.Min(1, Stopwatch.GetElapsedTime(_windowMotionStarted).TotalMilliseconds / (closing ? 120 : 190));
-            double progress = closing ? t * t : 1 - Math.Pow(1 - t, 3);
+            double progress = closing
+                ? Math.Pow(Math.Min(1, Stopwatch.GetElapsedTime(_windowMotionStarted).TotalMilliseconds / 120), 2)
+                : WindowMotion.OpenProgress(_windowMotionStarted);
             int targetOffset = closing ? _travel / 2 : 0;
             SetMotionOffset(_offsetFrom + (int)Math.Round((targetOffset - _offsetFrom) * progress));
             Opacity = _fadeFrom + ((closing ? 0 : 1) - _fadeFrom) * progress;
-            if (t >= 1)
+            if (progress >= 1)
             {
                 _windowMotionStarted = 0;
                 if (_pendingResult != DialogResult.None)
@@ -484,18 +485,22 @@ public sealed class SettingsForm : Form
         }
     }
 
-    private readonly SettingsPage _gamePage = new(), _appearancePage = new(), _infoPage = new();
+    private readonly SettingsPage _gamePage = new(), _generalPage = new(), _appearancePage = new(), _infoPage = new();
     private readonly Label _versionLabel = new();
     private readonly Dictionary<Control, string> _localized = new();
     private readonly Control[] _pageInputs;
     private readonly MainForm? _seasonOwner;
     private readonly CheckBox _rememberAccountCheckBox = new();
+    private readonly ActionButton _generalTabButton = new();
     private readonly ActionButton _languageTabButton = new();
     private readonly ActionButton _downpatchTabButton = new();
     private readonly ActionButton _infoTabButton = new();
     private readonly VersionComboBox _languageComboBox = new();
     private readonly ActionButton _captionClose = new(ButtonGlyph.Close);
+    private readonly Icon _settingsIcon;
     private readonly CheckBox _createBackupCheckBox = new();
+    private readonly CheckBox _autoCleanBackups = new();
+    public bool AutoCleanBackups => _autoCleanBackups.Checked;
     private readonly CheckBox _reuseGameFiles = new();
     private readonly CheckBox _rememberGameFolder = new();
     private readonly CheckBox _searchAllLocalDrives = new();
@@ -525,7 +530,7 @@ public sealed class SettingsForm : Form
     internal SettingsForm(UserSettings settings, MainForm? seasonOwner)
     {
         DoubleBuffered = true;
-        _pageInputs = [_languageComboBox, _createBackupCheckBox, _reuseGameFiles, _searchAllLocalDrives,
+        _pageInputs = [_languageComboBox, _createBackupCheckBox, _autoCleanBackups, _reuseGameFiles, _searchAllLocalDrives,
             _rememberGameFolder, _rememberAccountCheckBox, _festiveSnow, _excludedDrivesList];
         _seasonOwner = seasonOwner;
         _darkMode = settings.DarkMode;
@@ -541,6 +546,7 @@ public sealed class SettingsForm : Form
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK;
         };
         CreateBackup = settings.CreateBackup;
+        _autoCleanBackups.Checked = settings.AutoCleanBackups;
         _reuseGameFiles.Checked = settings.ReuseGameFiles;
         _rememberGameFolder.Checked = settings.RememberGameFolder;
         _searchAllLocalDrives.Checked = settings.SearchAllLocalDrives;
@@ -564,6 +570,7 @@ public sealed class SettingsForm : Form
         _headingFont = new Font(Font, FontStyle.Bold);
 
         SetColors();
+        Icon = _settingsIcon = MainForm.CreateSettingsIcon(SystemInformation.HighContrast ? SystemColors.WindowText : _text);
         BuildInterface();
         if (captionHeight > 0)
         {
@@ -578,6 +585,7 @@ public sealed class SettingsForm : Form
         Controls.Add(_pageBlend);
         _motionTimer.Tick += AdvanceMotion;
         BuildGamePage();
+        BuildGeneralPage();
         BuildAppearancePage();
         ApplyLanguage();
         ShowDownpatchPage();
@@ -591,13 +599,13 @@ public sealed class SettingsForm : Form
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
-        WindowCaption.HitTest(this, ref m, _captionClose.Left, showIcon: false);
+        WindowCaption.HitTest(this, ref m, _captionClose.Left, showIcon: true);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        WindowCaption.Paint(this, e.Graphics, _captionClose.Left, showIcon: false);
+        WindowCaption.Paint(this, e.Graphics, _captionClose.Left, showIcon: true);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e) =>
@@ -637,11 +645,12 @@ public sealed class SettingsForm : Form
             Padding = new Padding(12, 6, 12, 0)
         };
 
+        _generalTabButton.Click += (_, _) => SelectPage("general", _generalPage);
         _languageTabButton.Click += (_, _) => ShowLanguagePage();
         _downpatchTabButton.Click += (_, _) => ShowDownpatchPage();
         _infoTabButton.Click += (_, _) => ShowInfoPage();
 
-        foreach (var tab in new[] { _downpatchTabButton, _languageTabButton, _infoTabButton })
+        foreach (var tab in new[] { _downpatchTabButton, _generalTabButton, _languageTabButton, _infoTabButton })
         {
             tab.AutoSize = true;
             tab.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -707,7 +716,7 @@ public sealed class SettingsForm : Form
         _contentPanel.AutoScroll = true;
         _contentPanel.BackColor = Color.Transparent;
         _contentPanel.Padding = new Padding(16, 12, 16, 8);
-        _contentPanel.Controls.AddRange([_gamePage, _appearancePage, _infoPage]);
+        _contentPanel.Controls.AddRange([_gamePage, _generalPage, _appearancePage, _infoPage]);
 
         Controls.Add(_contentPanel);
         Controls.Add(bottomPanel);
@@ -745,9 +754,11 @@ public sealed class SettingsForm : Form
             _currentPage = name;
             _contentPanel.AutoScrollPosition = Point.Empty;
             _gamePage.Visible = page == _gamePage;
+            _generalPage.Visible = page == _generalPage;
             _appearancePage.Visible = page == _appearancePage;
             _infoPage.Visible = page == _infoPage;
             StyleButton(_downpatchTabButton, page == _gamePage);
+            StyleButton(_generalTabButton, page == _generalPage);
             StyleButton(_languageTabButton, page == _appearancePage);
             StyleButton(_infoTabButton, page == _infoPage);
         }
@@ -773,16 +784,28 @@ public sealed class SettingsForm : Form
         SelectPage("info", _infoPage);
     }
 
+    private void BuildGeneralPage()
+    {
+        _localized.Add(_rememberGameFolder, "RememberGameFolder");
+        _localized.Add(_rememberAccountCheckBox, "RememberAccount");
+        _generalPage.AddRow(LocalizedLabel("OnStartup", heading: true), gap: 4);
+        _generalPage.AddRow(_rememberGameFolder);
+        _generalPage.AddRow(_rememberAccountCheckBox);
+    }
+
     private void BuildAppearancePage()
     {
         _languageComboBox.Width = LogicalToDeviceUnits(175);
         _languageComboBox.Anchor = AnchorStyles.Left;
         _languageComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        _languageComboBox.Font = Font;
+        _languageComboBox.DrawMode = DrawMode.OwnerDrawFixed;
+        _languageComboBox.ItemHeight = Font.Height + LogicalToDeviceUnits(3);
         _languageComboBox.BackColor = _palette.InputBack;
         _languageComboBox.ForeColor = _text;
         _languageComboBox.FlatStyle = FlatStyle.Flat;
         _languageComboBox.EdgeColor = MainForm.LerpColor(_palette.InputBack, _palette.InputBorder, 0.78);
-        _languageComboBox.FocusColor = _palette.AccentColor;
+        _languageComboBox.SelectionAccent = _palette.AccentColor;
 
         if (_languageComboBox.Items.Count == 0)
         {
@@ -832,14 +855,15 @@ public sealed class SettingsForm : Form
     private void BuildGamePage()
     {
         _localized.Add(_createBackupCheckBox, "BackupGameFiles");
+        _localized.Add(_autoCleanBackups, "AutoCleanBackups");
         _localized.Add(_reuseGameFiles, "ReuseGameFiles");
         _localized.Add(_searchAllLocalDrives, "SearchAllLocalDrives");
-        _localized.Add(_rememberGameFolder, "RememberGameFolder");
-        _localized.Add(_rememberAccountCheckBox, "RememberAccount");
 
         _gamePage.AddRow(LocalizedLabel("GameFiles", heading: true), gap: 4);
         _gamePage.AddRow(_createBackupCheckBox);
         AddOptionNote(_createBackupCheckBox, "BackupSettingsNote");
+        _gamePage.AddRow(_autoCleanBackups, indent: 20);
+        AddOptionNote(_autoCleanBackups, "AutoCleanBackupsNote", _createBackupCheckBox);
         _gamePage.AddRow(_reuseGameFiles);
         AddOptionNote(_reuseGameFiles, "ReuseNote");
         _gamePage.AddRow(_searchAllLocalDrives, indent: 20);
@@ -849,8 +873,6 @@ public sealed class SettingsForm : Form
         _excludedDrivesList.Height = Math.Clamp(_excludedDrivesList.Items.Count, 1, 4)
             * _excludedDrivesList.ItemHeight + 2 * SystemInformation.BorderSize.Height + 2;
         _gamePage.AddRow(_excludedDrivesList, gap: 7, indent: 40);
-        _gamePage.AddRow(_rememberGameFolder);
-        _gamePage.AddRow(_rememberAccountCheckBox);
 
         void UpdateDriveOptions(object? sender, EventArgs e)
         {
@@ -867,15 +889,25 @@ public sealed class SettingsForm : Form
         UpdateDriveOptions(null, EventArgs.Empty);
     }
 
-    private void AddOptionNote(CheckBox option, string key)
+    private void AddOptionNote(CheckBox option, string key, CheckBox? parentOption = null)
     {
         var note = LocalizedLabel(key);
         note.ForeColor = _palette.MutedTextColor;
-        note.Visible = option.Checked;
-        void ToggleNote(object? sender, EventArgs e) => note.Visible = option.Checked;
+        void ToggleNote(object? sender, EventArgs e)
+        {
+            bool available = parentOption?.Checked ?? true;
+            if (parentOption is not null) option.Visible = available;
+            note.Visible = available && option.Checked;
+        }
+        ToggleNote(null, EventArgs.Empty);
         option.CheckedChanged += ToggleNote;
-        note.Disposed += (_, _) => option.CheckedChanged -= ToggleNote;
-        _gamePage.AddRow(note, gap: 4, indent: 20);
+        if (parentOption is not null) parentOption.CheckedChanged += ToggleNote;
+        note.Disposed += (_, _) =>
+        {
+            option.CheckedChanged -= ToggleNote;
+            if (parentOption is not null) parentOption.CheckedChanged -= ToggleNote;
+        };
+        _gamePage.AddRow(note, gap: 4, indent: parentOption is null ? 20 : 40);
     }
 
     private void BuildInfoPage()
@@ -916,11 +948,13 @@ public sealed class SettingsForm : Form
     private void ApplyLanguage()
     {
         foreach (var (control, key) in _localized) control.Text = T(key);
+        _languageComboBox.AccessibleName = T("ApplicationLanguage");
         _festiveSnow.AccessibleName = T("SeasonalSnow");
         _festiveSnow.AccessibleDescription = T("FestiveSnowDescription");
         Text = T("Settings");
         _captionClose.AccessibleName = SelectedLanguage switch { "ru" => "Закрыть", "es" => "Cerrar", _ => "Close" };
         Invalidate();
+        _generalTabButton.Text = T("General");
         _languageTabButton.Text = T("Appearance");
         _downpatchTabButton.Text = T("GameFiles");
         _infoTabButton.Text = T("Info");
@@ -1034,6 +1068,7 @@ public sealed class SettingsForm : Form
         {
             foreach (var input in _pageInputs) input.Dispose();
             _headingFont.Dispose();
+            _settingsIcon.Dispose();
             _githubLogo?.Dispose();
             _discordLogo?.Dispose();
             _githubLogo = null;
@@ -1167,7 +1202,7 @@ internal sealed class DepotDownloaderUpdateForm : Form
     internal DepotDownloaderUpdateForm(string language, bool dark, string? installed, DepotDownloaderRelease release)
     {
         string T(string key) => MainForm.T(language, key);
-        Text = T("DepotUpdateTitle");
+        Text = T(release.Pinned ? "DepotPinnedTitle" : "DepotUpdateTitle");
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(570, 460);
         MinimumSize = new Size(586, 499);
@@ -1207,7 +1242,7 @@ internal sealed class DepotDownloaderUpdateForm : Form
         notes.SetBounds(16, 125, 538, 240);
         Label action = new()
         {
-            Text = T("DepotUpdateAction"),
+            Text = T(release.Pinned ? "DepotPinnedAction" : "DepotUpdateAction"),
             ForeColor = ForeColor,
             Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
         };

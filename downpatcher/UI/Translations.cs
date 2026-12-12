@@ -15,11 +15,18 @@ internal static class UiText
 
     private static readonly Dictionary<string, (string English, string Russian, string Spanish)> Messages = new()
     {
+        ["General"] = ("General", "Общие", "General"),
+        ["OnStartup"] = ("On startup", "При запуске", "Al iniciar"),
         ["GameFiles"] = ("Game Files", "Файлы игры", "Archivos del juego"),
         ["BackupGameFiles"] = (
             "Back up files before patching",
             "Создавать резервную копию перед патчем",
             "Crear una copia de seguridad antes de aplicar el parche"),
+        ["AutoCleanBackups"] = ("Delete older backups", "Удалять старые резервные копии", "Eliminar copias antiguas"),
+        ["AutoCleanBackupsNote"] = (
+            "Delete the two oldest backups when there are 3.",
+            "Удалять две старейшие копии, когда их станет 3.",
+            "Al tener 3 copias, borrar las 2 más antiguas."),
         ["ReuseGameFiles"] = (
             "Reuse installed game files",
             "Использовать файлы установленной игры",
@@ -289,12 +296,12 @@ internal static class UiText
         ["Download"] = ("Download", "Скачать", "Descargar"),
         ["Downpatch"] = ("Downpatch", "Даунпатч", "Aplicar downgrade"),
         ["DownloadFolder"] = ("Download Folder", "Папка загрузки", "Carpeta de descarga"),
-        ["PatchFilesFolder"] = ("Patch Files Folder", "Папка патч-файлов", "Carpeta de archivos"),
+        ["GameFolder"] = ("Game Folder", "Папка игры", "Carpeta del juego"),
         ["RootNotSelected"] = (
             "DOOM Eternal root folder has not been selected.",
             "Папка DOOM Eternal не выбрана.",
             "No se ha seleccionado la carpeta raíz de DOOM Eternal."),
-        ["DownloadAllFilesStatus"] = ("Download All Files mode", "Режим Download All Files", "Modo Download All Files"),
+        ["DownloadAllFilesStatus"] = ("Download the game to a separate folder.", "Скачайте игру в отдельную папку.", "Descarga el juego en una carpeta aparte."),
         ["RootSelected"] = (
             "Installed version: {0}",
             "Папка выбрана. Установленная версия: {0}",
@@ -375,22 +382,10 @@ internal static class UiText
             "Failed to generate filelist: {0}",
             "Не удалось создать filelist: {0}",
             "No se pudo generar el filelist: {0}"),
-        ["PatchFolderSameAsGame"] = (
-            "Patch files folder and DOOM Eternal folder cannot be the same folder.",
-            "Папка патч-файлов и папка DOOM Eternal не могут быть одной и той же папкой.",
-            "La carpeta de archivos del parche y la carpeta de DOOM Eternal no pueden ser la misma."),
-        ["DoomFolderInsidePatchFolder"] = (
-            "DOOM Eternal folder cannot be inside the patch files folder.",
-            "Папка DOOM Eternal не может находиться внутри папки патч-файлов.",
-            "La carpeta de DOOM Eternal no puede estar dentro de la carpeta de archivos del parche."),
         ["DownloadFolderIsDoomRoot"] = (
-            "Use an empty folder, the original folder for this standalone version, or a patch folder already prepared by this release.",
-            "Выберите пустую папку, прежнюю папку полной загрузки этой версии или папку патчей, уже подготовленную этим выпуском.",
-            "Elige una carpeta vacía, la carpeta original de esta descarga completa o una carpeta de parches ya preparada por esta versión."),
-        ["DownloadFolderSameAsRoot"] = (
-            "Download folder cannot be the selected DOOM Eternal root folder.",
-            "Папка загрузки не может совпадать с выбранной папкой DOOM Eternal.",
-            "La carpeta de descarga no puede ser la carpeta seleccionada de DOOM Eternal."),
+            "Choose an empty folder or the original download folder for this version.",
+            "Выберите пустую папку или прежнюю папку загрузки этой версии.",
+            "Elige una carpeta vacía o la carpeta de descarga original de esta versión."),
         ["DepotDownloaderPrepareFailed"] = (
             "Failed to prepare DepotDownloader: {0}",
             "Не удалось подготовить DepotDownloader: {0}",
@@ -400,7 +395,6 @@ internal static class UiText
         ["MissingSteamPassword"] = ("Steam password", "пароль Steam", "contraseña de Steam"),
         ["MissingDoomRoot"] = ("DOOM Eternal root folder", "папка DOOM Eternal", "carpeta de DOOM Eternal"),
         ["MissingDownloadFolder"] = ("download folder", "папка загрузки", "carpeta de descarga"),
-        ["MissingPatchFolder"] = ("patch files folder", "папка патч-файлов", "carpeta de archivos del parche"),
         ["MissingPrefix"] = ("* Missing: {0}", "* Не заполнено: {0}", "* Faltan: {0}"),
         ["InvalidFolderNoExe"] = (
             "Selected folder does not contain DOOMEternalx64vk.exe.",
@@ -490,6 +484,11 @@ internal static class UiText
             "DepotDownloader обновлён до актуальной версии.",
             "DepotDownloader está actualizado."),
         ["DepotCheckTimeout"] = ("the check timed out", "время ожидания истекло", "se agotó el tiempo de espera"),
+        ["DepotPinnedTitle"] = ("Switch DepotDownloader version", "Смена версии DepotDownloader", "Cambiar la versión de DepotDownloader"),
+        ["DepotPinnedAction"] = (
+            "The catalog specifies this version. OK installs it even if it is older. Ignore keeps your current version.",
+            "Эта версия указана в каталоге. OK установит её, даже если она старее. «Пропустить» оставит текущую версию.",
+            "El catálogo indica esta versión. Aceptar la instala aunque sea anterior. Omitir conserva la versión actual."),
         ["DepotUpdateTitle"] = (
             "DepotDownloader update available",
             "Доступно обновление DepotDownloader",
@@ -526,10 +525,10 @@ internal static class UiText
             "Выберите папку DOOM Eternal.",
             "Selecciona la carpeta de DOOM Eternal."),
         ["WorkingFolderLog"] = ("Working folder: {0}", "Рабочая папка: {0}", "Carpeta de trabajo: {0}"),
-        ["DefaultPatchFolderLog"] = (
-            "Default patch files folder: {0}",
-            "Папка патч-файлов по умолчанию: {0}",
-            "Carpeta predeterminada de archivos del parche: {0}"),
+        ["DefaultDownloadFolderLog"] = (
+            "Default download folder: {0}",
+            "Папка загрузки по умолчанию: {0}",
+            "Carpeta de descarga predeterminada: {0}"),
         ["LoadedVersionsLog"] = ("Loaded versions: {0}", "Загружено версий: {0}", "Versiones cargadas: {0}"),
         ["VersionsSourceLog"] = ("Versions source: {0}", "Источник версий: {0}", "Fuente de versiones: {0}"),
         ["CheckingVersionData"] = (
@@ -568,15 +567,7 @@ internal static class UiText
             "Download folder does not exist.\n\nCreate it now?",
             "Папка загрузки не существует.\n\nСоздать её сейчас?",
             "La carpeta de descarga no existe.\n\n¿Crearla ahora?"),
-        ["PatchFolderDoesNotExistCreate"] = (
-            "Patch files folder does not exist.\n\nCreate it now?",
-            "Папка патч-файлов не существует.\n\nСоздать её сейчас?",
-            "La carpeta de archivos del parche no existe.\n\n¿Crearla ahora?"),
         ["CreateDownloadFolder"] = ("Create download folder", "Создать папку загрузки", "Crear carpeta de descarga"),
-        ["CreatePatchFolder"] = (
-            "Create patch files folder",
-            "Создать папку патч-файлов",
-            "Crear carpeta de archivos del parche"),
 
         // Settings dialog
         ["Settings"] = ("Settings", "Настройки", "Configuración"),
@@ -596,11 +587,11 @@ internal static class UiText
             "Показывать падающий снег с 15 декабря по 7 января.",
             "Mostrar nieve del 15 de diciembre al 7 de enero."),
         ["RememberAccount"] = (
-            "Remember Steam account name",
+            "Remember account name",
             "Запоминать логин Steam",
-            "Recordar el nombre de la cuenta de Steam"),
+            "Recordar el nombre de la cuenta"),
         ["RememberAccountOnWarning"] = (
-            "Remember your Steam account name on this computer? Anyone with access to settings.json can read it.",
+            "Remember your Steam account name? Anyone with access to settings.json can see it.",
             "Запомнить логин Steam на этом компьютере? Любой, у кого есть доступ к settings.json, сможет его прочитать.",
             "¿Quieres recordar el nombre de tu cuenta de Steam en este equipo? Cualquier persona con acceso a settings.json podrá leerlo."),
         ["DepotDownloaderVersion"] = (

@@ -9,6 +9,7 @@ namespace EternalDownpatcher.WinForms;
 public sealed class UserSettings
 {
     public bool CreateBackup { get; set; } = true;
+    public bool AutoCleanBackups { get; set; }
     public bool ReuseGameFiles { get; set; } = true;
     public bool SearchAllLocalDrives { get; set; }
     public string[] ExcludedDrives { get; set; } = []; //add an option to exclude useless drives

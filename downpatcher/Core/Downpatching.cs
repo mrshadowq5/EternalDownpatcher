@@ -151,9 +151,9 @@ public sealed partial class MainForm : Form
             missingFields.Add("MissingDoomRoot");
         }
 
-        if (!IsDirectUpdate && string.IsNullOrWhiteSpace(_downpatchFolderTextBox.Text))
+        if (downloadAllFiles && string.IsNullOrWhiteSpace(_downpatchFolderTextBox.Text))
         {
-            missingFields.Add(downloadAllFiles ? "MissingDownloadFolder" : "MissingPatchFolder");
+            missingFields.Add("MissingDownloadFolder");
         }
 
         bool ready = missingFields.Count == 0;
@@ -285,8 +285,8 @@ public sealed partial class MainForm : Form
         string outputFolder;
         try
         {
-            outputFolder = Path.GetFullPath(directUpdate ? _doomRootFolder! : _downpatchFolderTextBox.Text.Trim());
-            if (directUpdate) PathSafety.RejectLinks(outputFolder);
+            outputFolder = Path.GetFullPath(downloadAllFiles ? _downpatchFolderTextBox.Text.Trim() : _doomRootFolder!);
+            if (!downloadAllFiles) PathSafety.RejectLinks(outputFolder);
             else
             {
                 PathSafety.ValidateOutput(outputFolder, GetAppWorkingFolder(), _doomRootFolder);
@@ -295,7 +295,7 @@ public sealed partial class MainForm : Form
                     if (!Directory.Exists(known))
                         continue;
 
-                    if (downloadAllFiles && AreSameDirectory(outputFolder, known))
+                    if (AreSameDirectory(outputFolder, known))
                         continue;
 
                     PathSafety.RequireSeparate(outputFolder, known);
@@ -308,40 +308,15 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        string? doomRootFolder = null;
-        if (!downloadAllFiles)
+        string? doomRootFolder = downloadAllFiles ? null : outputFolder;
+        if (doomRootFolder is not null && !IsUsableGameFolder(doomRootFolder))
         {
-            doomRootFolder = Path.GetFullPath(_doomRootFolder!);
-            if (!IsUsableGameFolder(doomRootFolder))
-            {
-                ShowErrorKey("InvalidDoomRootFolder");
-                return;
-            }
-
-            if (!directUpdate && AreSameDirectory(outputFolder, doomRootFolder))
-            {
-                ShowErrorKey("PatchFolderSameAsGame");
-                return;
-            }
-
-            if (!directUpdate && IsSubdirectoryOf(doomRootFolder, outputFolder))
-            {
-                ShowErrorKey("DoomFolderInsidePatchFolder");
-                return;
-            }
-        }
-        else
-        {
-            if (!string.IsNullOrWhiteSpace(_doomRootFolder) && AreSameDirectory(outputFolder, _doomRootFolder))
-            {
-                ShowErrorKey("DownloadFolderSameAsRoot");
-                return;
-            }
+            ShowErrorKey("InvalidDoomRootFolder");
+            return;
         }
 
         bool reuseExistingOutput = false;
-        if (!directUpdate && !PathSafety.TryPrepareOutput(outputFolder,
-            () => ConfirmCreateFolder(downloadAllFiles),
+        if (downloadAllFiles && !PathSafety.TryPrepareOutput(outputFolder, ConfirmCreateFolder,
             out reuseExistingOutput, out string? preparationError))
         {
             if (preparationError is null) WriteLog("Operation cancelled. Output folder was not created.");
@@ -389,7 +364,6 @@ public sealed partial class MainForm : Form
             }
             else
             {
-                WriteLog($"Patch files folder: {outputFolder}");
                 WriteLog($"DOOM Eternal root folder: {doomRootFolder}");
             }
 
@@ -468,8 +442,9 @@ public sealed partial class MainForm : Form
             WriteLog(_gameFolderStatusLabel.Text);
             var filesToApply = selection?.Files.ToList();
             if (selectedVersion.BuildId is not null) filesToApply?.Add(VersionReceiptName);
-            var plan = new GameDownloadPlan(downloadAllFiles, createBackup, validateFiles, outputFolder, doomRootFolder,
-                selectedVersion.ManifestIds, filesToApply);
+            var plan = new GameDownloadPlan(downloadAllFiles, createBackup, validateFiles,
+                downloadAllFiles ? outputFolder : null, doomRootFolder, selectedVersion.ManifestIds,
+                filesToApply, _userSettings.AutoCleanBackups);
 
             WriteLog($"Planning and Steam access: {planningTime.Elapsed:g}");
             var verifiedStamps = createBackup && !downloadAllFiles
@@ -763,30 +738,35 @@ public sealed partial class MainForm : Form
 
     private void UpdateBackupMode()
     {
+        bool standalone = _downloadAllFilesRadioButton.Checked;
         bool direct = IsDirectUpdate;
-        _selectGameFolderButton.Enabled = !_isRunning && (!_downloadAllFilesRadioButton.Checked || _userSettings.ReuseGameFiles);
-        if (direct)
+        _selectGameFolderButton.Enabled = !_isRunning && (!standalone || _userSettings.ReuseGameFiles);
+        if (!standalone)
         {
-            if (_savedOutputFolder is null)
-            {
-                _savedOutputFolder = _downpatchFolderTextBox.Text;
-                _savedValidateFiles = _validateFilesCheckBox.Checked;
-            }
+            _savedOutputFolder ??= _downpatchFolderTextBox.Text;
             _downpatchFolderTextBox.Text = _doomRootFolder ?? "";
-            _validateFilesCheckBox.Checked = true;
         }
         else if (_savedOutputFolder is not null)
         {
             _downpatchFolderTextBox.Text = _savedOutputFolder;
             _savedOutputFolder = null;
-            _validateFilesCheckBox.Checked = _savedValidateFiles;
         }
-        if (_downloadAllFilesRadioButton.Checked) _validateFilesCheckBox.Checked = false;
-        _downpatchFolderTextBox.ReadOnly = direct;
+        if (direct)
+        {
+            _savedValidateFiles ??= _validateFilesCheckBox.Checked;
+            _validateFilesCheckBox.Checked = true;
+        }
+        else if (_savedValidateFiles is bool previous)
+        {
+            _validateFilesCheckBox.Checked = previous;
+            _savedValidateFiles = null;
+        }
+        if (standalone) _validateFilesCheckBox.Checked = false;
+        _downpatchFolderTextBox.ReadOnly = !standalone;
         _downpatchFolderTextBox.Enabled = !_isRunning;
-        _selectDownpatchFolderButton.Enabled = !_isRunning && !direct;
-        _validateFilesCheckBox.Enabled = !_isRunning && !_downloadAllFilesRadioButton.Checked && !direct;
-        if (direct) _folderLabel.Text = L("DirectGameFolder");
+        _selectDownpatchFolderButton.Enabled = !_isRunning;
+        _validateFilesCheckBox.Enabled = !_isRunning && !standalone && !direct;
+        _folderLabel.Text = L(standalone ? "DownloadFolder" : direct ? "DirectGameFolder" : "GameFolder");
     }
 
     private void SetRunningState(bool isRunning)
@@ -823,7 +803,6 @@ public sealed partial class MainForm : Form
         }
         else
         {
-            _folderLabel.Text = L("PatchFilesFolder");
             _validateFilesCheckBox.Enabled = !_isRunning;
             _selectGameFolderButton.Enabled = !_isRunning;
             if (_doomRootFolder is null)
@@ -950,7 +929,7 @@ public sealed partial class MainForm : Form
         }
     }
 
-    private static async Task<string> DownloadVersionDataAsync(CancellationToken cancellationToken)
+    internal static async Task<string> DownloadVersionDataAsync(CancellationToken cancellationToken)
     {
         using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(15) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"EternalDownpatcher/{AppVersion}");
@@ -1597,7 +1576,7 @@ public sealed partial class MainForm : Form
         return AppContext.BaseDirectory;
     }
 
-    private static string GetDefaultPatchFilesFolder()
+    private static string GetDefaultDownloadFolder()
     {
         return Path.Combine(GetAppWorkingFolder(), "DOWNPATCH_FILES");
     }
@@ -1612,13 +1591,6 @@ public sealed partial class MainForm : Form
         string firstFull = NormalizeDirectoryPath(first);
         string secondFull = NormalizeDirectoryPath(second);
         return string.Equals(firstFull, secondFull, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsSubdirectoryOf(string possibleChild, string possibleParent)
-    {
-        string child = NormalizeDirectoryPath(possibleChild);
-        string parent = NormalizeDirectoryPath(possibleParent);
-        return child.StartsWith(parent, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string NormalizeDirectoryPath(string path)

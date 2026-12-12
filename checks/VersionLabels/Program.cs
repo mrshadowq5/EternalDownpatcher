@@ -132,6 +132,7 @@ internal static class Checks
         invalid["versions"]![0]!["displayName"] = " ";
         RejectCatalog(scratch, "blank", invalid);
         CheckCatalogUpdates(data, scratch);
+        Task.Run(() => CheckDepotPin(data, scratch)).GetAwaiter().GetResult();
         CheckStartupMode(scratch);
         CheckUpgradeTargets(scratch);
         CheckRequiredFields(scratch);
@@ -139,6 +140,8 @@ internal static class Checks
         CheckAccountPreference(scratch);
         CheckGameFilePreferences(scratch);
         CheckSettingsPageLayout();
+        CheckWheelMotion();
+        CheckChoicePopups();
         CheckLibraryDiscovery(scratch);
         CheckUpdateDialog();
         CheckLateAppUpdateCancellation();
@@ -256,6 +259,79 @@ internal static class Checks
         task.GetAwaiter().GetResult();
     }
 
+    private static void CheckWheelMotion()
+    {
+        var wheel = new WheelScrollAnimation();
+        wheel.MoveTo(0, 0, 57, false);
+        Assert(wheel.Duration == 200 && wheel.Sample(0, out _) == 0, "A single notch should start smoothly");
+        double position = wheel.Sample(60, out double speed);
+        Assert(position > 0 && position < 57 && speed > 0, "Wheel failed to accelerate");
+        wheel.MoveTo(60, 57, 114, true);
+        Assert(wheel.Sample(60, out double nextSpeed) == position && Math.Abs(nextSpeed - speed) < 0.00001,
+            "Repeated wheel input lost position or speed");
+        wheel.MoveTo(80, 114, 171, true);
+        wheel.MoveTo(100, 171, 228, true);
+        wheel.MoveTo(120, 228, 285, true);
+        Assert(wheel.Duration == 50, "Fast scrolling did not shorten the animation");
+        double turn = wheel.Sample(140, out _);
+        wheel.MoveTo(140, 285, 0, true);
+        Assert(wheel.Sample(140, out _) == turn && wheel.Sample(145, out _) < turn, "Wheel reversal continued forward");
+        Assert(wheel.Sample(190, out double stopped) == 0 && stopped == 0, "Wheel did not settle on the first row");
+        wheel.MoveTo(500, 0, 57, false);
+        Assert(wheel.Duration == 200 && wheel.Sample(700, out _) == 57, "Opening a new list kept the previous speed");
+    }
+
+    private static void CheckChoicePopups()
+    {
+        using var main = NewCheckForm();
+        main.Shown -= typeof(MainForm).GetMethod("MainForm_Shown", Hidden)!.CreateDelegate<EventHandler>(main);
+        using var settings = new SettingsForm(new UserSettings { DarkMode = true });
+        foreach (Form window in new Form[] { main, settings })
+        {
+            window.ShowInTaskbar = false;
+            window.Opacity = 0;
+            window.Show();
+            if (window == settings) Call(settings, "ShowLanguagePage");
+            var field = Field<ComboBox>(window, window == main ? "_versionComboBox" : "_languageComboBox");
+            int original = field.SelectedIndex;
+            field.DroppedDown = true;
+            var popup = Field<ToolStripDropDown>(field, "_popup");
+            var list = Field<ListBox>(field, "_choices");
+            Assert(popup.Visible && list.Items.Count == field.Items.Count, "Choices were unavailable during opening");
+            int next = (original + 1) % list.Items.Count;
+            list.SelectedIndex = next;
+            Call(list, "OnKeyDown", new KeyEventArgs(Keys.Escape));
+            Assert(!field.DroppedDown && field.SelectedIndex == original, "Escape committed a selection");
+
+            field.DroppedDown = true;
+            list.SelectedIndex = next;
+            Call(list, "OnKeyDown", new KeyEventArgs(Keys.Enter));
+            Assert(!field.DroppedDown && field.SelectedIndex == next, "Enter failed during a quick reopen");
+            field.DroppedDown = true;
+            long deadline = Environment.TickCount64 + 2000;
+            while (popup.Opacity < 1 && Environment.TickCount64 < deadline)
+            {
+                Application.DoEvents();
+                Thread.Sleep(5);
+            }
+            Assert(popup.Visible && popup.Opacity == 1 && list.SelectedIndex == next, "Popup failed to finish opening");
+            // Exercise the real wheel message without changing the system's scroll preferences.
+            var point = list.PointToScreen(new Point(5, 5));
+            var wheel = Message.Create(list.Handle, 0x020A, -120 << 16, (point.Y << 16) | (point.X & 0xffff));
+            Call(list, "WndProc", wheel);
+            Assert(field.SelectedIndex == next && list.SelectedIndex == next, "Scrolling changed the selection");
+            if (window == main && SystemInformation.MouseWheelScrollLines != 0)
+                Assert(list.TopIndex > 0, "Mouse wheel did not scroll the version list");
+            if (window == settings)
+                Assert(list.TopIndex == 0, "The language list scrolled despite fitting all items");
+
+            field.Enabled = false;
+            Assert(!field.DroppedDown, "A disabled field left its list open");
+            Assert(!Field<System.Windows.Forms.Timer>(list, "_scroll").Enabled, "Closing the popup left a scroll timer running");
+            window.Hide();
+        }
+    }
+
     private static void CheckSettingsPageLayout()
     {
         foreach (bool dark in new[] { false, true })
@@ -267,6 +343,16 @@ internal static class Checks
             var scan = Field<CheckBox>(dialog, "_searchAllLocalDrives");
             var drives = Field<CheckedListBox>(dialog, "_excludedDrivesList");
             var page = reuse.Parent!;
+            var backup = Field<CheckBox>(dialog, "_createBackupCheckBox");
+            var cleanup = Field<CheckBox>(dialog, "_autoCleanBackups");
+            var note = page.Controls.OfType<Label>().Single(label => label.Text == MainForm.T("en", "AutoCleanBackupsNote"));
+            Assert(cleanup.Text == "Delete older backups" && !note.Visible, "Backup cleanup note should start hidden");
+            cleanup.Checked = true;
+            Assert(note.Visible && note.Top >= cleanup.Bottom && note.Left > cleanup.Left, "Cleanup note is misplaced");
+            backup.Checked = false;
+            Assert(!cleanup.Visible && !note.Visible, "Disabled backups left a cleanup explanation visible");
+            backup.Checked = true;
+            Assert(cleanup.Checked && note.Visible, "Re-enabling backups lost the cleanup preference");
             var firstLabel = page.Controls[0];
             Assert(!drives.Visible && scan.Enabled, "Drive exclusions are visible before enabling drive search");
             scan.Checked = true;
@@ -283,12 +369,26 @@ internal static class Checks
                 combo.Focus();
                 combo.SelectedIndex = language;
                 Assert(combo.Focused && combo.Parent == host, "Changing language rebuilt the focused control");
+                var general = Field<Button>(dialog, "_generalTabButton");
+                Assert(general.Text == MainForm.T(dialog.SelectedLanguage, "General"), "General tab did not follow language changes");
+                var info = Field<Button>(dialog, "_infoTabButton");
+                Assert(info.Right <= info.Parent!.ClientSize.Width - info.Parent.Padding.Right, "Settings tabs are clipped");
+                general.PerformClick();
+                var folder = Field<CheckBox>(dialog, "_rememberGameFolder");
+                var account = Field<CheckBox>(dialog, "_rememberAccountCheckBox");
+                Assert(folder.Visible && account.Visible && folder.Parent == account.Parent && !reuse.Visible,
+                    "General should contain both startup preferences and no patching options");
+                folder.Checked = true;
                 Call(dialog, "ShowDownpatchPage");
+                Assert(!folder.Visible && !account.Visible && folder.Checked, "Game Files showed or reset startup preferences");
                 Assert(reuse.Parent == page && page.Controls[0] == firstLabel && page.Visible,
                     "Switching tabs rebuilt the game settings page");
                 Assert(firstLabel.Text == MainForm.T(dialog.SelectedLanguage, "GameFiles"),
                     "A hidden page kept labels in the old language");
                 Assert(!reuse.Checked && scan.Checked && !drives.Visible, "Switching pages reset unconfirmed choices");
+                Assert(cleanup.Text == MainForm.T(dialog.SelectedLanguage, "AutoCleanBackups") &&
+                    note.Text == MainForm.T(dialog.SelectedLanguage, "AutoCleanBackupsNote") && note.Visible,
+                    "The cleanup option or its note did not follow language changes");
                 var ok = Field<Button>(dialog, "_okButton");
                 Assert(dialog.ClientRectangle.Contains(dialog.RectangleToClient(ok.RectangleToScreen(ok.ClientRectangle))),
                     "Footer action is clipped");
@@ -325,6 +425,10 @@ internal static class Checks
         var legacy = UserSettingsStore.Load(legacyPath);
         Assert(legacy.ReuseGameFiles && !legacy.SearchAllLocalDrives, "An older profile opted into drive search");
         using var dialog = new SettingsForm(prefs);
+        var clean = Field<CheckBox>(dialog, "_autoCleanBackups");
+        Assert(!legacy.AutoCleanBackups && !clean.Checked, "Backup cleanup must be opt-in");
+        clean.Checked = true;
+        Assert(!prefs.AutoCleanBackups, "Cleanup was enabled before confirmation");
         var driveSearch = Field<CheckBox>(dialog, "_searchAllLocalDrives");
         Assert(driveSearch.Enabled && !driveSearch.Checked, "Drive search should be optional on a fresh profile");
         driveSearch.Checked = true;
@@ -347,6 +451,7 @@ internal static class Checks
         var restored = UserSettingsStore.Load(path);
         Assert(restored.SearchAllLocalDrives, "Drive-search preference did not persist");
         using var reopened = new SettingsForm(restored);
+        Assert(restored.AutoCleanBackups && reopened.AutoCleanBackups, "Backup cleanup preference did not persist");
         Field<CheckBox>(reopened, "_reuseGameFiles").Checked = true;
         Assert(reopened.ExcludedDrives.Contains(drive) && !DownloadedPayload.LocalDriveRoots(restored.ExcludedDrives).Contains(drive),
             "Reopening settings lost the exclusion or the scanner still included the drive");
@@ -980,16 +1085,20 @@ internal static class Checks
         Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
         Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder"),
             "Downpatch should ask for the game folder after the Steam fields are filled in");
-        output.Clear();
-        Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("DOOM Eternal root folder, patch files folder"),
-            "A patch with backups should ask for both the game and patch folders");
+        Assert(output.ReadOnly && output.Text == "" && Field<Label>(form, "_folderLabel").Text == "Game Folder",
+            "Downpatch with backups should only show the installation folder");
+        Field<RadioButton>(form, "_upgradeRadioButton").Checked = true;
+        Assert(output.ReadOnly && output.Text == "", "Upgrade still requested a separate patch folder");
+        Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
         settings.CreateBackup = false;
         Call(form, "ApplyLanguage");
         Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder"),
             "A direct update should ask for just the missing game folder");
         Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
+        Assert(!output.ReadOnly && output.Text == scratch, "Mode switch lost the standalone download folder");
+        output.Clear();
         Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: download folder"),
-            "Switching back to Download All Files should ask for a download folder");
+            "An empty standalone folder should still be required");
         output.Text = scratch;
         Call(form, "SetRunningState", true);
         var signedIn = typeof(MainForm).GetField("_steamAccessConfirmed", Hidden)!;
@@ -1045,6 +1154,62 @@ internal static class Checks
             !text.Contains(password, StringComparison.Ordinal) && !text.Contains(emailCode, StringComparison.Ordinal) &&
             !text.Contains(deviceCode, StringComparison.Ordinal),
             "Expected the log to redact the echoed password and both Steam Guard codes");
+    }
+
+    private static void CheckDepotPin(string data, string scratch)
+    {
+        const string tag = "DepotDownloader_3.4.0";
+        string cache = Path.Combine(scratch, "depot-policy");
+        var catalog = JsonNode.Parse(File.ReadAllText(Path.Combine(data, "versions.json")))!;
+        catalog.AsObject().Remove("depotDownloaderTag");
+        string initial = DownloadCatalog(cache, data, catalog.ToJsonString());
+        Assert(DepotDownloaderSetup.ReadPinnedTag(initial) is null, "Old catalogs should follow the latest release");
+        catalog["depotDownloaderTag"] = tag;
+        string folder = DownloadCatalog(cache, data, catalog.ToJsonString());
+        Assert(folder != initial && DepotDownloaderSetup.ReadPinnedTag(folder) == tag, "A tag-only catalog change was lost");
+
+        using var archive = new MemoryStream();
+        using (var zip = new ZipArchive(archive, ZipArchiveMode.Create, leaveOpen: true))
+        using (var writer = new StreamWriter(zip.CreateEntry("DepotDownloader.exe").Open())) writer.Write("test executable");
+
+        bool missing = false;
+        using var client = new HttpClient(new PreviewReply(request =>
+        {
+            string url = request.RequestUri!.AbsoluteUri;
+            string root = DepotDownloaderSetup.RepositoryUrl + "/releases/";
+            if (url == root + "tag/" + tag)
+                return new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = request };
+            if (url == root + "download/" + tag + "/DepotDownloader-windows-x64.zip")
+                return new HttpResponseMessage(missing ? HttpStatusCode.NotFound : HttpStatusCode.OK)
+                    { Content = new ByteArrayContent(archive.ToArray()) };
+            throw new Exception($"Unexpected DepotDownloader URL {url}");
+        }));
+        var release = DepotDownloaderSetup.GetReleaseAsync(client, folder, false, default).GetAwaiter().GetResult();
+        Assert(release.Pinned && DepotDownloaderSetup.HasUpdate("DepotDownloader_3.5.0", release) &&
+            DepotDownloaderSetup.HasUpdate("DepotDownloader_3.3.0", release) &&
+            !DepotDownloaderSetup.HasUpdate(tag, release) && !DepotDownloaderSetup.HasUpdate("3.4.0", release),
+            "The pinned release must allow downgrades and avoid repeat prompts");
+        string root = Directory.CreateDirectory(Path.Combine(scratch, "depot-install")).FullName;
+        string installed = DepotDownloaderSetup.PrepareAsync(root, client, null, default, _ => Task.FromResult(folder))
+            .GetAwaiter().GetResult();
+        Assert(DepotDownloaderSetup.GetInstalledVersion(installed) == tag, "First setup did not install the pinned release");
+        File.WriteAllText(installed, "keep current version");
+        missing = true;
+        bool failed = false;
+        try { DepotDownloaderSetup.InstallAsync(root, release, client, null, default).GetAwaiter().GetResult(); }
+        catch (HttpRequestException) { failed = true; }
+        Assert(failed && File.ReadAllText(installed) == "keep current version", "A missing asset replaced the current downloader");
+
+        catalog["depotDownloaderTag"] = "latest";
+        string unpinned = DownloadCatalog(cache, data, catalog.ToJsonString());
+        Assert(DepotDownloaderSetup.ReadPinnedTag(unpinned) is null &&
+            !DepotDownloaderSetup.HasUpdate("DepotDownloader_3.5.0", release with { Pinned = false }),
+            "The latest policy offered an unwanted downgrade");
+        catalog["depotDownloaderTag"] = "../invalid";
+        File.WriteAllText(Path.Combine(unpinned, "versions.json"), catalog.ToJsonString());
+        bool rejected = false;
+        try { DepotDownloaderSetup.ReadPinnedTag(unpinned); } catch (InvalidDataException) { rejected = true; }
+        Assert(rejected, "Unsafe DepotDownloader tag accepted");
     }
 
     private static void CheckCatalogUpdates(string data, string scratch)

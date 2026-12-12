@@ -34,6 +34,7 @@ internal static class Checks
         await CheckSelection();
         await CheckStagedRollback();
         CheckBackupChain();
+        await CheckAutomaticPatching();
         CheckCorruptBackup();
         CheckModifiedGame();
         CheckCancellation();
@@ -377,6 +378,69 @@ internal static class Checks
         cancel.Cancel();
         await RejectAsync<OperationCanceledException>(() => DownloadedPayload.VerifyStagedRollbackAsync(game, output, selection,
             _ => throw new Exception("Cancelled rollback requested a repair"), cancel.Token), "Cancelled verification continued");
+    }
+
+    private static async Task CheckAutomaticPatching()
+    {
+        string game = Folder("DOWNPATCH_FILES");
+        Write(game, "base/game.bin", "original");
+        string unrelated = Path.Combine(game, "EternalDownpatcher_Backup_20000101_010101_abcd1234");
+        Write(unrelated, "private.txt", "keep");
+        Write(unrelated, PatchBackup.ManifestName, "{");
+        string workspace = "";
+        async Task<string> Patch(string value, bool clean = true, bool fail = false)
+        {
+            var plan = new GameDownloadPlan(false, true, false, null, game, Ids, ["base/game.bin"], clean);
+            var result = await GameDownloadOperation.ExecuteAsync(plan, (path, _, _) =>
+            {
+                workspace = path;
+                PathSafety.RequireSeparate(path, game);
+                Write(path, "base/game.bin", value);
+                return Task.CompletedTask;
+            }, (_, _) => fail ? throw new InvalidDataException("bad payload") : Task.CompletedTask,
+                () => { }, _ => { }, _ => { }, default);
+            Assert(!Directory.Exists(workspace), "Automatic patch workspace survived the download");
+            return result.BackupFolder!;
+        }
+
+        string first = await Patch("one"), second = await Patch("two");
+        Assert(Directory.Exists(first) && Directory.Exists(second), "Cleanup ran before three backups existed");
+        await RejectAsync<InvalidDataException>(() => Patch("broken", fail: true), "Invalid patch passed");
+        Assert(!Directory.Exists(workspace) && Directory.Exists(first) && Directory.Exists(second) &&
+            Read(game, "base/game.bin") == "two", "Failed verification changed the game or left temporary files");
+        await RejectAsync<OperationCanceledException>(() => GameDownloadOperation.ExecuteAsync(
+            new GameDownloadPlan(false, true, false, null, game, Ids, ["base/game.bin"], true),
+            (path, _, _) =>
+            {
+                workspace = path;
+                Write(path, "partial.bin", "partial");
+                throw new OperationCanceledException();
+            }, (_, _) => Task.CompletedTask, () => { }, _ => { }, _ => { }, default), "Cancellation was ignored");
+        Assert(!Directory.Exists(workspace) && Directory.Exists(first) && Directory.Exists(second) &&
+            Read(game, "base/game.bin") == "two", "Cancellation left temporary files or affected backups");
+        string third = await Patch("three");
+        Assert(!Directory.Exists(first) && !Directory.Exists(second) && Directory.Exists(third) &&
+            Read(unrelated, "private.txt") == "keep", "Cleanup removed the wrong backups");
+        Assert(PatchBackup.Restore(third, game) && Read(game, "base/game.bin") == "two",
+            "The newest backup could not be restored after cleanup");
+        Assert(JsonNode.Parse(Read(game, PatchBackup.ChainName))!["CurrentBackupId"] is null,
+            "Restoring the last backup left a dangling parent");
+
+        first = await Patch("four", false);
+        second = await Patch("five", false);
+        string kept = await Patch("six", false);
+        Assert(Directory.Exists(first) && Directory.Exists(second), "Cleanup ran despite the option being off");
+        Write(first, "extra.txt", "personal");
+        string latest = await Patch("seven");
+        Assert(Directory.Exists(second) && Read(first, "extra.txt") == "personal" &&
+            Read(game, "base/game.bin") == "seven", "Unexpected content was deleted or the patch was undone");
+        File.Delete(Path.Combine(first, "extra.txt"));
+        string last = await Patch("eight");
+        Assert(!Directory.Exists(first) && !Directory.Exists(second) && Directory.Exists(kept)
+            && Directory.Exists(latest) && Directory.Exists(last) && Directory.Exists(third),
+            "Cleanup should prune exactly the two oldest active backups");
+        Assert(PatchBackup.Restore(last, game) && PatchBackup.Restore(latest, game) && PatchBackup.Restore(kept, game) &&
+            Read(game, "base/game.bin") == "five", "The retained backup chain broke");
     }
 
     private static void CheckBackupChain()

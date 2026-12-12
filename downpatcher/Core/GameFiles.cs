@@ -5,10 +5,10 @@ using System.Security.Cryptography;
 namespace EternalDownpatcher.WinForms;
 
 internal sealed record GameDownloadPlan(bool Standalone, bool CreateBackup, bool ValidateFiles,
-    string OutputFolder, string? GameFolder, string[] ManifestIds, IReadOnlyList<string>? FilesToApply = null)
+    string? OutputFolder, string? GameFolder, string[] ManifestIds, IReadOnlyList<string>? FilesToApply = null,
+    bool AutoCleanBackups = false)
 {
     internal bool Direct => !Standalone && !CreateBackup;
-    internal string DownloadFolder => Direct ? GameFolder ?? throw new InvalidOperationException("Select the game folder.") : OutputFolder;
     internal bool VerifyExistingFiles => Direct || ValidateFiles;
 }
 
@@ -41,6 +41,27 @@ internal static class GameDownloadOperation
         if (File.Exists(path)) File.Delete(path);
     }
 
+    // A private sibling keeps large temporary files on the game drive. Never reuse a user folder.
+    private static string CreatePatchWorkspace(string game)
+    {
+        PathSafety.RejectLinks(game);
+        if (!Directory.Exists(game)) throw new DirectoryNotFoundException(game);
+        var parent = Directory.GetParent(Path.TrimEndingDirectorySeparator(game))
+            ?? throw new InvalidOperationException("Select a game folder below the drive root.");
+        string folder = Path.Combine(parent.FullName, ".EternalDownpatcher-patch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            if (Path.Exists(folder)) throw new IOException("Patch workspace already exists.");
+            return Directory.CreateDirectory(folder).FullName;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException)
+        {
+            PathSafety.RequireSeparate(Path.GetTempPath(), game);
+            PathSafety.RejectLinks(Path.GetTempPath());
+            return Directory.CreateTempSubdirectory("EternalDownpatcher-patch-").FullName;
+        }
+    }
+
     internal static async Task<GameDownloadResult> ExecuteAsync(GameDownloadPlan plan,
         Func<string, bool, CancellationToken, Task> download,
         Func<string, CancellationToken, Task> verifyDownloaded,
@@ -52,7 +73,38 @@ internal static class GameDownloadOperation
             throw new ArgumentException("Eight valid target manifests are required.");
         if (!plan.Standalone && plan.FilesToApply is not { Count: > 0 })
             throw new InvalidDataException("The target manifests must select game files before an installation can be changed.");
-        string folder = Path.GetFullPath(plan.DownloadFolder);
+        string? workspace = !plan.Standalone && !plan.Direct && plan.OutputFolder is null
+            ? CreatePatchWorkspace(plan.GameFolder!) : null;
+        try
+        {
+            string folder = Path.GetFullPath(plan.Direct ? plan.GameFolder! : workspace ?? plan.OutputFolder!);
+            return await ExecuteInFolderAsync(plan, folder, download, verifyDownloaded, verifySource, log,
+                progress, cancellationToken, verifiedStamps);
+        }
+        finally
+        {
+            if (workspace is not null)
+            {
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        PathSafety.RejectLinks(workspace);
+                        Directory.Delete(workspace, recursive: true);
+                    });
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+                { log($"Could not remove temporary patch folder {workspace}: {error.Message}"); }
+            }
+        }
+    }
+
+    private static async Task<GameDownloadResult> ExecuteInFolderAsync(GameDownloadPlan plan, string folder,
+        Func<string, bool, CancellationToken, Task> download,
+        Func<string, CancellationToken, Task> verifyDownloaded,
+        Action verifySource, Action<string> log, Action<int> progress, CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, PatchBackup.FileStamp>? verifiedStamps)
+    {
         PathSafety.RejectLinks(folder);
         if (!plan.Standalone && !plan.Direct) PathSafety.RequireSeparate(folder, plan.GameFolder!);
         if (plan.Direct && !Directory.Exists(folder)) throw new DirectoryNotFoundException("The selected game folder does not exist.");
@@ -108,7 +160,7 @@ internal static class GameDownloadOperation
         string backup = Path.Combine(game, "EternalDownpatcher_Backup_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N")[..8]);
         log($"Backup folder: {backup}");
         log("Applying patch files...");
-        int count = await Task.Run(() => PatchBackup.Apply(folder, game, backup, cancellationToken, progress, plan.FilesToApply, verifiedStamps, log), cancellationToken);
+        int count = await Task.Run(() => PatchBackup.Apply(folder, game, backup, cancellationToken, progress, plan.FilesToApply, verifiedStamps, log, plan.AutoCleanBackups), cancellationToken);
         return new(backup, count);
     }
 
@@ -136,7 +188,8 @@ internal static class GameDownloadOperation
 
     private static IDisposable PrepareOutput(string folder, string[] manifests, bool standalone, CancellationToken token)
     {
-        const string error = "Choose an empty folder, the same standalone download, or a patch folder previously prepared by this version.";
+        string error = standalone ? "Choose an empty folder or the original download folder for this version."
+            : "Cannot use the temporary patch folder.";
         if (!CanUseOutput(folder, manifests, standalone)) throw new IOException(error);
         IDisposable operation = PatchBackup.AcquireLock(folder);
         try
@@ -614,7 +667,8 @@ internal static class PatchBackup
 
     public static int Apply(string source, string target, string backup, CancellationToken cancellationToken,
         Action<int>? progress = null, IReadOnlyCollection<string>? includedFiles = null,
-        IReadOnlyDictionary<string, FileStamp>? verifiedStamps = null, Action<string>? log = null)
+        IReadOnlyDictionary<string, FileStamp>? verifiedStamps = null, Action<string>? log = null,
+        bool autoCleanBackups = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         PathSafety.RequireSeparate(source, target);
@@ -680,10 +734,10 @@ internal static class PatchBackup
         // Save the recovery record before touching the first game file
         Chain active = previous with { CurrentBackupId = manifest.BackupId, Pending = true };
         SaveChain(target, active);
+        int completed = 0;
         try
         {
             var applyProgress = new TransferProgress("Apply", files.Sum(f => f.Patched!.Size), log);
-            int completed = 0;
             foreach (Entry file in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -695,7 +749,6 @@ internal static class PatchBackup
             cancellationToken.ThrowIfCancellationRequested();
             SaveChain(target, active with { Pending = false });
             applyProgress.Finish();
-            return completed;
         }
         catch (Exception applyError)
         {
@@ -706,6 +759,95 @@ internal static class PatchBackup
                     $"Patch: {applyError.Message}; restore: {restoreError.Message}", applyError);
             }
             throw;
+        }
+
+        // Still under the installation lock. Cleanup must never roll back a successful patch.
+        if (autoCleanBackups && manifest.ParentBackupId is not null)
+        {
+            try { PruneOldBackups(target, backup, manifest, log); }
+            catch (Exception error) { log?.Invoke($"Backup cleanup skipped or incomplete: {error.Message}"); }
+        }
+        return completed;
+    }
+
+    private static void PruneOldBackups(string target, string newest, Manifest current, Action<string>? log)
+    {
+        // Follow IDs, not folder dates. Ignore legacy, interrupted, restored and unrelated backups.
+        var byId = new Dictionary<string, (string Folder, Manifest Data)>();
+        foreach (string folder in Directory.EnumerateDirectories(target, "EternalDownpatcher_Backup_*"))
+        {
+            if (folder.Equals(newest, StringComparison.OrdinalIgnoreCase) ||
+                !System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(folder),
+                    @"\AEternalDownpatcher_Backup_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}\z") ||
+                File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint)) continue;
+            string path = PathSafety.Resolve(folder, ManifestName);
+            if (!File.Exists(path)) continue;
+            Manifest data;
+            try { data = ReadManifest(path); }
+            catch (Exception error) when (error is JsonException or InvalidDataException) { continue; }
+            if (data is { FormatVersion: 2, Ready: true } && data.InstallationId == current.InstallationId &&
+                ValidId(data.BackupId) && !byId.TryAdd(data.BackupId!, (folder, data)))
+                throw new InvalidDataException("Duplicate backup ID.");
+        }
+
+        var chain = new List<(string Folder, Manifest Data)> { (newest, current) };
+        while (chain[^1].Data.ParentBackupId is string id)
+        {
+            if (id == current.BackupId || !byId.Remove(id, out var parent))
+                throw new InvalidDataException("Incomplete backup chain.");
+            chain.Add(parent);
+        }
+        if (chain.Count < 3) return;
+
+        // Validate both folders before breaking the chain. Never recursively delete a backup.
+        var removals = chain.TakeLast(2).Reverse().Select(item =>
+        {
+            var (folder, data) = item;
+            ValidatePlan(folder, target, data);
+            string originals = PathSafety.Resolve(folder, "files");
+            var expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var expectedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { originals };
+            foreach (Entry file in data.Files.Where(file => file.Existed))
+            {
+                string path = PathSafety.Resolve(originals, file.Path);
+                if (!ValidStamp(file.Original) || new FileInfo(path).Length != file.Original!.Size)
+                    throw new InvalidDataException($"Invalid backup file: {path}");
+                expected.Add(path);
+                for (string? dir = Path.GetDirectoryName(path); dir is not null && expectedDirs.Add(dir);)
+                    dir = Path.GetDirectoryName(dir);
+            }
+            string metadata = PathSafety.Resolve(folder, ManifestName);
+            var directories = new List<string> { folder };
+            for (int i = 0; i < directories.Count; i++)
+                foreach (string entry in Directory.EnumerateFileSystemEntries(directories[i]))
+                {
+                    var attributes = File.GetAttributes(entry);
+                    if (attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.ReadOnly))
+                        throw new IOException($"Protected backup entry: {entry}");
+                    if (attributes.HasFlag(FileAttributes.Directory))
+                    {
+                        if (!expectedDirs.Contains(entry)) throw new IOException($"Unexpected backup directory: {entry}");
+                        directories.Add(entry);
+                    }
+                    else if (entry != metadata && !expected.Contains(entry))
+                        throw new IOException($"Unexpected backup file: {entry}");
+                }
+            return (folder, expected, metadata, directories);
+        }).ToArray();
+
+        var oldestKept = chain[^3];
+        SaveManifest(oldestKept.Folder, oldestKept.Data with { ParentBackupId = null });
+        foreach (var (folder, files, metadata, directories) in removals)
+        {
+            foreach (string file in files) { PathSafety.RejectLinks(file); File.Delete(file); }
+            PathSafety.RejectLinks(metadata);
+            File.Delete(metadata);
+            foreach (string directory in directories.AsEnumerable().Reverse())
+            {
+                PathSafety.RejectLinks(directory);
+                Directory.Delete(directory);
+            }
+            log?.Invoke($"Removed old backup: {folder}");
         }
     }
 
