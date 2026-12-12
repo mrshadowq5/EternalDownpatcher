@@ -143,7 +143,11 @@ internal static class WindowCaption
         int height = form.LogicalToDeviceUnits(Height);
         int iconSize = form.LogicalToDeviceUnits(16);
         if (showIcon && form.Icon is not null)
-            graphics.DrawIcon(form.Icon, new Rectangle(form.LogicalToDeviceUnits(8), (height - iconSize) / 2, iconSize, iconSize));
+        {
+            var bounds = new Rectangle(form.LogicalToDeviceUnits(8), (height - iconSize) / 2, iconSize, iconSize);
+            if (form is SettingsForm) MainForm.PaintSettingsIcon(graphics, form.ForeColor, bounds);
+            else graphics.DrawIcon(form.Icon, bounds);
+        }
         var title = Rectangle.FromLTRB(form.LogicalToDeviceUnits(showIcon ? 30 : 12), 0, right, height);
         TextRenderer.DrawText(graphics, form.Text, form.Font, title, form.ForeColor, TextFormatFlags.VerticalCenter |
             TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
@@ -545,6 +549,36 @@ public sealed partial class MainForm
         return outline;
     }
 
+    private static void DrawSettingsGear(Graphics g, Pen stroke)
+    {
+        g.DrawPolygon(stroke, SettingsOutline);
+        g.DrawEllipse(stroke, -2.6f, -2.6f, 5.2f, 5.2f);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(nint icon);
+
+    internal static void PaintSettingsIcon(Graphics g, Color ink, Rectangle bounds)
+    {
+        var state = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TranslateTransform(bounds.X + (bounds.Width - 1) / 2f, bounds.Y + (bounds.Height - 1) / 2f);
+        g.ScaleTransform(bounds.Width / 19f, bounds.Height / 19f);
+        using var stroke = new Pen(ink, 1.7f) { LineJoin = LineJoin.Round };
+        DrawSettingsGear(g, stroke);
+        g.Restore(state);
+    }
+
+    internal static Icon CreateSettingsIcon(Color ink)
+    {
+        using var bitmap = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bitmap))
+            PaintSettingsIcon(g, ink, new Rectangle(Point.Empty, bitmap.Size));
+        nint handle = bitmap.GetHicon();
+        try { return (Icon)Icon.FromHandle(handle).Clone(); }
+        finally { DestroyIcon(handle); }
+    }
+
     private void PaintToolbarIcon(object? sender, PaintEventArgs e)
     {
         if (sender is not Button button) return;
@@ -576,8 +610,7 @@ public sealed partial class MainForm
         }
         else if (button == _settingsButton)
         {
-            g.DrawPolygon(stroke, SettingsOutline);
-            g.DrawEllipse(stroke, -2.6f, -2.6f, 5.2f, 5.2f);
+            DrawSettingsGear(g, stroke);
         }
         else if (_targetDarkTheme)
         {
