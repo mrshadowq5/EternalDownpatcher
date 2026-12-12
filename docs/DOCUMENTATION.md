@@ -14,7 +14,7 @@ Choose **Upgrade** to move a recognized installation to a newer build. The game-
 
 You'll need an internet connection, a Steam account that owns DOOM Eternal and disk space for the download. Before patching an installation, close the game, let Steam finish any updates and leave room for a backup.
 
-On startup, EternalDownpatcher creates the `DOWNPATCH_FILES` folder if it's missing. It uses DepotDownloader to fetch game files and installs it from GitHub if needed. You can cancel setup or retry a failed download. Later, if there's a downloader update, the app shows the versions, release date, notes and a link to the release. Choose **OK** to install it. **Ignore** or closing the window puts it off until the next launch. If you're downloading the game, the prompt waits until you're done. If the update check fails, you can keep using the installed downloader.
+DepotDownloader is installed from GitHub when needed. The game catalog can specify a particular release. If it differs from the installed version, the app asks before switching, including when the selected version is older. Choose **OK** to install it or **Ignore** to keep the current version until the next prompt. If the check fails, you can keep using the installed downloader.
 
 <a id="separate"></a>
 
@@ -32,7 +32,7 @@ To resume an interrupted download, pick **the same version and the same folder**
 ## Downpatch an installation
 
 1. Choose **Downpatch**, click **Select game folder** and open the folder containing `DOOMEternalx64vk.exe`. Once the app recognizes the installed version, pick an older one from the list.
-2. **Settings → Game Files → Back up files before patching** is on by default. For your first patch with 1.3.4, choose an empty **Patch Files Folder**, such as `DOWNPATCH_FILES`. Keep the game and patch folders separate, with neither inside the other. You can reuse a patch folder prepared by 1.3.4 for later versions. If the app declines an old folder that already contains files, pick a fresh one.
+2. **Downpatch** and **Upgrade** only need the game folder. **Back up files before patching** is on by default. Allow space for both the backup and the temporary download. The app removes the temporary folder after the operation.
 3. Enter your Steam account name and password. Click **Downpatch**, check the details and confirm. The app verifies the download and the installed version, backs up the files it's about to replace and applies the patch. Wait for the completion message.
 
 Turning off **Back up files before patching** makes the downloader write directly to the game folder. If that update stops partway through, run it again with the same target version and backups still off. Once a direct update finishes, Restore Backup can no longer use backups made before that update.
@@ -45,13 +45,15 @@ Turning off **Back up files before patching** makes the downloader write directl
 
 Both modes use the account name you type when signing in to Steam. Your public profile name may be different. If Steam Guard sends an email or authenticator code, enter it in the window that opens. If Steam asks for mobile approval, confirm the sign-in in the Steam app. All eight game depots use the same DepotDownloader session.
 
-To fill in your account name on startup, open **Settings → Game Files**, turn on **Remember Steam account name** and click **OK**. To clear it, turn the option off and click **OK** again. Enter your password each session. When upgrading from an older release, the app clears obsolete sign-in fields from its settings and keeps your language, theme and backup choices. DepotDownloader manages its own Steam session. Steam Guard may ask you to sign in again on a later download.
+To fill in your account name on startup, open **Settings → General**, turn on **Remember Steam account name** and click **OK**. To clear it, turn the option off and click **OK** again. Enter your password each session. When upgrading from an older release, the app clears obsolete sign-in fields from its settings and keeps your language, theme and backup choices. DepotDownloader manages its own Steam session. Steam Guard may ask you to sign in again on a later download.
 
 <a id="support"></a>
 
 ## Restore a backup
 
 Close the game and click **Restore Backup**. Choose the game folder if prompted, then select the whole `EternalDownpatcher_Backup_…` folder and check both paths before confirming. If you've patched several times, restore the newest backup first and work backwards.
+
+**Settings → Game Files → Delete older backups** is off by default. After a successful patch, the app checks the active backup chain for that installation. If it contains at least three backups, it removes the two oldest. With three backups this leaves one restore step. Older, unrelated and already restored copies outside the chain are left alone.
 
 Keep `eternaldownpatcher-backup.json` and the `files` subfolder together. Keep the game's `.DepotDownloader` folder too. It records which backup belongs to the installation. A backup restores replaced game files and removes files the patch added. Your saves and Steam profile are stored separately. If a patched file has since been edited, 1.3.4 stops the restore and names the file. Older backups support fewer checks. A backup without a manifest can't identify files added by the patch.
 

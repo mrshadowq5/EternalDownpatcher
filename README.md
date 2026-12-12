@@ -17,6 +17,8 @@ Read the full guide: **[English](docs/DOCUMENTATION.md)** · **[Русский](
 - **[Existing installation](docs/DOCUMENTATION.md#existing):** select **Downpatch** to downpatch a recognized installation. Patch files are applied automatically after downloading, with a backup created first.
 - **Upgrade** updates a recognized installation to a newer catalog build. Choose the installation, pick a newer version and confirm the source and target. Backup and direct-update settings also apply to upgrades.
 
+For **Downpatch** and **Upgrade**, select only the game folder. By default, the app verifies the download in a temporary folder before replacing game files. In **Settings → Game Files**, you can opt into deleting the two oldest backups when the active restore chain reaches three.
+
 The guide also covers [Steam sign-in and options](docs/DOCUMENTATION.md#steam), [backups and troubleshooting](docs/DOCUMENTATION.md#support), and choosing an output folder.
 
 ---
@@ -51,6 +53,12 @@ dotnet publish .\DEDownpatcher.WinForms.csproj -c Release -r win-x64 --self-cont
 ```
 
 Keep the executable, DLL, runtime configuration, and content folders together. A self-contained or single-file build can be updated manually.
+
+## Selecting a DepotDownloader release
+
+Change the top-level `depotDownloaderTag` in [data/versions.json](data/versions.json) on `main`. Use `"latest"` to follow upstream or an exact [SteamRE release tag](https://github.com/SteamRE/DepotDownloader/releases) such as `"DepotDownloader_3.4.0"`. Check that the release includes `DepotDownloader-windows-x64.zip`.
+
+The next catalog refresh picks up this change even if the game versions are unchanged. New installations download that release. Existing installations ask before switching, including when the selected version is older.
 
 ## Publishing a release
 
