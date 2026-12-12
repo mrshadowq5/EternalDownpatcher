@@ -8,19 +8,17 @@ Read the full guide: **[English](docs/DOCUMENTATION.md)** · **[Русский](
 
 ---
 
-### Why does this project exists?
+## Downpatching with EternalDownpatcher
 
-I created EternalDownpatcher as a separate implementation after running into issues using [Xiae's Downpatcher](https://github.com/mcdalcin/DoomEternalDownpatcher).
+- **Reuse existing game files.** Files that already match the selected build are kept, so you only download what’s missing or different.
+- **Verify the download.** Downloaded files are checked against Steam’s manifests for the selected build before the downpatch is marked complete.
+- **Keep a way back.** With backups enabled, you can restore the previous build. EternalDownpatcher verifies the backup before restoring it.
 
 ---
 
-## _What EternalDownpatcher checks_:
+### Why does this project exists?
 
-- **Installed version.** Before a downpatch, Downpatcher identifies the installed build and checks that the selected version is older.
-- **Existing files.** It checks the size and SHA-1 hash of files it plans to keep. If a file is missing or its contents differ from the target version, it gets downloaded again.
-- **Downloaded files.** Before reporting success, it verifies the downloaded files against the Steam manifests for the selected version. In **Download All Files** mode, it also flags unexpected files in the download folder.
-- **Changes during a download.** When backups are enabled, it checks the installed version again before applying the patch. If Steam updated the game in the meantime, the patch stops.
-- **Backup integrity.** Before restoring a backup made with downpatcher, it verifies the saved files and checks that the backup belongs to this installation and is the next one to restore. If a patched file was edited afterward, it stops and tells you which file changed.
+I created EternalDownpatcher as a separate implementation after running into issues using [Xiae's Downpatcher](https://github.com/mcdalcin/DoomEternalDownpatcher).
 
 ---
 
