@@ -45,7 +45,7 @@ public sealed partial class MainForm : Form
     private readonly RadioButton _patchExistingRadioButton = new();
     private readonly CheckBox _validateFilesCheckBox = new();
     private string? _savedOutputFolder;
-    private bool _savedValidateFiles;
+    private bool? _savedValidateFiles;
     private readonly Func<UserSettings, bool> _saveSettings;
     private readonly Label _gameFolderStatusLabel = new();
     private readonly Label _requiredFieldsLabel = new();
@@ -121,7 +121,7 @@ public sealed partial class MainForm : Form
         if (!_downloadAllFilesRadioButton.Checked)
             WriteLog(L("SelectRootFolderLog"));
         WriteLog(LF("WorkingFolderLog", GetAppWorkingFolder()));
-        WriteLog(LF("DefaultPatchFolderLog", GetDefaultPatchFilesFolder()));
+        WriteLog(LF("DefaultDownloadFolderLog", GetDefaultDownloadFolder()));
         _appUpdateTimer.Tick += InstallPendingAppUpdate;
         _appCheckCooldown.Tick += (_, _) =>
         {
