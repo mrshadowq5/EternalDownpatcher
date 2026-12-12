@@ -48,7 +48,7 @@ public sealed partial class MainForm : Form
 
 #region Release discovery and installation
 
-internal sealed record DepotDownloaderRelease(string Tag, string Name, string Notes, DateTimeOffset? Published)
+internal sealed record DepotDownloaderRelease(string Tag, string Name, string Notes, DateTimeOffset? Published, bool Pinned = false)
 {
     public string ReleaseUrl => $"{DepotDownloaderSetup.RepositoryUrl}/releases/tag/{Uri.EscapeDataString(Tag)}";
     public string DownloadUrl => $"{DepotDownloaderSetup.RepositoryUrl}/releases/download/{Uri.EscapeDataString(Tag)}/DepotDownloader-windows-x64.zip";
@@ -71,9 +71,6 @@ internal static class DepotDownloaderSetup
         return client;
     }
 
-    internal static void EnsureStartupFolder(string root) =>
-        Directory.CreateDirectory(Path.Combine(root, "DOWNPATCH_FILES"));
-
     internal static string? FindInstalled(string root, string? baseDirectory = null)
     {
         // Use the managed copy first if the old standalone copy is still around
@@ -84,11 +81,25 @@ internal static class DepotDownloaderSetup
         return candidates.FirstOrDefault(File.Exists) is string path ? Path.GetFullPath(path) : null;
     }
 
-    internal static async Task<DepotDownloaderRelease> GetLatestReleaseAsync(HttpClient client,
-        bool includeNotes, CancellationToken cancellationToken)
+    internal static string? ReadPinnedTag(string folder)
     {
-        // Use the release page and feed to avoid spending the GitHub API quota
-        using HttpResponseMessage response = await client.GetAsync(RepositoryUrl + "/releases/latest",
+        using var catalog = JsonDocument.Parse(File.ReadAllBytes(PathSafety.Resolve(folder, "versions.json")));
+        if (catalog.RootElement.ValueKind != JsonValueKind.Object ||
+            !catalog.RootElement.TryGetProperty("depotDownloaderTag", out var value)) return null;
+        string? tag = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        if (tag == "latest") return null;
+        if (tag is null || !Regex.IsMatch(tag, @"\ADepotDownloader_[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}\z"))
+            throw new InvalidDataException("Invalid depotDownloaderTag in versions.json. Use latest or a release tag such as DepotDownloader_3.4.0.");
+        return tag;
+    }
+
+    internal static async Task<DepotDownloaderRelease> GetReleaseAsync(HttpClient client,
+        string catalogFolder, bool includeNotes, CancellationToken cancellationToken)
+    {
+        string? pinned = ReadPinnedTag(catalogFolder);
+        // Keep the repository and asset fixed, even when the catalog requests an older version.
+        string page = pinned is null ? "/releases/latest" : "/releases/tag/" + Uri.EscapeDataString(pinned);
+        using HttpResponseMessage response = await client.GetAsync(RepositoryUrl + page,
             HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         Uri? location = response.RequestMessage?.RequestUri;
@@ -99,7 +110,9 @@ internal static class DepotDownloaderSetup
         string tag = Uri.UnescapeDataString(location.AbsolutePath[prefix.Length..]);
         if (!Regex.IsMatch(tag, @"\A[A-Za-z0-9._+\-]+\z"))
             throw new InvalidDataException("GitHub returned an invalid release tag.");
-        DepotDownloaderRelease release = new(tag, tag, "", null);
+        if (pinned is not null && tag != pinned)
+            throw new InvalidDataException("GitHub did not return the requested DepotDownloader tag.");
+        DepotDownloaderRelease release = new(tag, tag, "", null, Pinned: pinned is not null);
         if (!includeNotes) return release;
         try
         {
@@ -163,6 +176,7 @@ internal static class DepotDownloaderSetup
         if (string.Equals(installed, latest.Tag, StringComparison.OrdinalIgnoreCase)) return false;
         Version? currentVersion = ParseVersion(installed);
         Version? latestVersion = ParseVersion(latest.Tag);
+        if (latest.Pinned) return currentVersion != latestVersion;
         return currentVersion is null || latestVersion is null || latestVersion > currentVersion;
     }
 
@@ -173,13 +187,22 @@ internal static class DepotDownloaderSetup
     }
 
     internal static async Task<string> PrepareAsync(string root, HttpClient client,
-        IProgress<DepotSetupProgress>? progress, CancellationToken cancellationToken)
+        IProgress<DepotSetupProgress>? progress, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<string>>? fetchCatalog = null)
     {
-        EnsureStartupFolder(root);
         string? existing = FindInstalled(root, AppContext.BaseDirectory);
         if (existing is not null) return existing;
         progress?.Report(new("DepotDownloading"));
-        DepotDownloaderRelease release = await GetLatestReleaseAsync(client, false, cancellationToken).ConfigureAwait(false);
+        string catalog;
+        try { catalog = await (fetchCatalog ?? MainForm.DownloadVersionDataAsync)(cancellationToken).ConfigureAwait(false); }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+            error is HttpRequestException or TaskCanceledException or IOException)
+        {
+            string? cached = VersionDataCache.FindCurrentFolder(VersionDataCache.CacheRoot);
+            if (cached is null) throw;
+            catalog = cached;
+        }
+        DepotDownloaderRelease release = await GetReleaseAsync(client, catalog, false, cancellationToken).ConfigureAwait(false);
         return await InstallAsync(root, release, client, progress, cancellationToken).ConfigureAwait(false);
     }
 
@@ -308,9 +331,10 @@ internal static class DepotDownloaderSetup
 
 internal static class DepotDownloaderStartup
 {
+    internal static bool InstalledDuringStartup { get; private set; }
+
     internal static bool Prepare(string root, UserSettings settings)
     {
-        DepotDownloaderSetup.EnsureStartupFolder(root);
         if (DepotDownloaderSetup.FindInstalled(root, AppContext.BaseDirectory) is not null) return true;
         while (true)
         {
@@ -320,7 +344,11 @@ internal static class DepotDownloaderStartup
                     using HttpClient client = DepotDownloaderSetup.CreateClient();
                     await DepotDownloaderSetup.PrepareAsync(root, client, status, cancellation);
                 }, out var error);
-            if (result == DialogResult.OK) return true;
+            if (result == DialogResult.OK)
+            {
+                InstalledDuringStartup = true;
+                return true;
+            }
             if (result == DialogResult.Cancel) return false;
             if (!Dialogs.RetryDepotSetup(settings.Language, error)) return false;
         }
@@ -345,7 +373,8 @@ public sealed partial class MainForm : Form
         {
             using HttpClient client = DepotDownloaderSetup.CreateClient();
             DepotDownloaderRelease latest = await (getLatest is null
-                ? DepotDownloaderSetup.GetLatestReleaseAsync(client, true, cancellation.Token)
+                ? DepotDownloaderSetup.GetReleaseAsync(client, _versionDataFolder ??
+                    throw new InvalidDataException("Missing version catalog."), true, cancellation.Token)
                 : getLatest(cancellation.Token));
             if (cancellation.IsCancellationRequested || IsDisposed || Disposing) return;
             string? path = FindDepotDownloaderPath();

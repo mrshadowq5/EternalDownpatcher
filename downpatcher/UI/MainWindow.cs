@@ -138,7 +138,16 @@ public sealed partial class MainForm : Form
         ActiveControl = _startButton;
         Refresh();
         _startupDiscovery = DiscoverAtStartupAsync();
-        await Task.WhenAll(_startupDiscovery, UpdateVersionDataAsync(), CheckDepotDownloaderUpdateAsync(), CheckAppUpdateAsync());
+        await Task.WhenAll(_startupDiscovery, RefreshCatalogAndDownloaderAsync(), CheckAppUpdateAsync());
+    }
+
+    private async Task RefreshCatalogAndDownloaderAsync()
+    {
+        // First-time setup already refreshed the catalog and installed its selected release.
+        if (DepotDownloaderStartup.InstalledDuringStartup && _versions.Count > 0) return;
+        await UpdateVersionDataAsync();
+        if (!_isRunning && !IsDisposed && !Disposing)
+            await CheckDepotDownloaderUpdateAsync();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
