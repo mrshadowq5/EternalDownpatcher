@@ -1,20 +1,24 @@
-# How to download or downpatch DOOM Eternal
+# EternalDownpatcher user guide
 
 [English](DOCUMENTATION.md) · [Русский](ru/DOCUMENTATION-RU.md) · [Español](es/DOCUMENTATION-ES.md) · [Project README](../README.md)
 
-[Choose a mode](#start) · [Download a separate copy](#separate) · [Downpatch an installation](#existing) · [Steam sign-in](#steam) · [Restore files and get help](#support)
+[Getting started](#start) · [Separate copy](#separate) · [Downpatch and Upgrade](#existing) · [Steam sign-in](#steam) · [Settings](#settings) · [File reuse](#reuse) · [Restore a backup](#support) · [Updates](#updates) · [FAQ](#faq)
 
 <a id="start"></a>
 
-## Choose a mode
+## Getting started
 
-To try an older version and keep playing your current one, choose **Download All Files**. You'll get a second copy in its own folder. To change the version of a game you already have installed, choose **Downpatch**. The app starts in **Download All Files** mode on every launch.
+You need Windows 10 or 11 (x64), the [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/10.0), an internet connection and a Steam account that owns [DOOM Eternal](https://store.steampowered.com/app/782330/DOOM_Eternal/).
 
-Choose **Upgrade** to move a recognized installation to a newer build. The game-folder picker lists Steam installations and known copies. With **Reuse installed game files** enabled in **Settings → Game Files**, Upgrade and Download All Files check those copies for matching files before downloading.
+1. Open the [latest release](https://github.com/mrshadowq5/EternalDownpatcher/releases/latest). Under **Assets**, download the ZIP ending in `-win-x64.zip`.
+2. Extract the entire archive into its own folder. Keep the executable, DLLs and subfolders together.
+3. Run `EternalDownpatcher.exe`. The app downloads DepotDownloader when needed.
 
-You'll need an internet connection, a Steam account that owns DOOM Eternal and disk space for the download. Before patching an installation, close the game, let Steam finish any updates and leave room for a backup.
+#### Choose a mode
 
-DepotDownloader is installed from GitHub when needed. The game catalog can specify a particular release. If it differs from the installed version, the app asks before switching, including when the selected version is older. Choose **OK** to install it or **Ignore** to keep the current version until the next prompt. If the check fails, you can keep using the installed downloader.
+- **Download All Files** creates a separate copy. It is selected every time the app starts. Use an empty folder outside any game installation and leave space for the full game.
+- **Downpatch** changes an installed copy to an older version.
+- **Upgrade** changes an installed copy to a newer version.
 
 <a id="separate"></a>
 
@@ -25,27 +29,70 @@ DepotDownloader is installed from GitHub when needed. The game catalog can speci
 3. Wait for the completion message. The app checks the downloaded files against the selected version and creates `steam_appid.txt`.
 4. Keep Steam running and signed in to the account that owns the game. Run `DOOMEternalx64vk.exe` from the download folder. You can also add that executable to your Steam library as a non-Steam game.
 
+If the app finds the selected version, choose **Open this folder** to use that copy or **Create a separate copy** to continue the download.
+
 To resume an interrupted download, pick **the same version and the same folder**. If the log names an unexpected file, move that file somewhere you want to keep it, or start in another empty folder.
 
 <a id="existing"></a>
 
-## Downpatch an installation
+## Downpatch or upgrade an installation
 
-1. Choose **Downpatch**, click **Select game folder** and open the folder containing `DOOMEternalx64vk.exe`. Once the app recognizes the installed version, pick an older one from the list.
-2. **Downpatch** and **Upgrade** only need the game folder. **Back up files before patching** is on by default. Allow space for both the backup and the temporary download. The app removes the temporary folder after the operation.
-3. Enter your Steam account name and password. Click **Downpatch**, check the details and confirm. The app verifies the download and the installed version, backs up the files it's about to replace and applies the patch. Wait for the completion message.
+Close the game and let Steam finish any updates. Leave space for the temporary download and a backup. The app manages the temporary folder automatically.
 
-Turning off **Back up files before patching** makes the downloader write directly to the game folder. If that update stops partway through, run it again with the same target version and backups still off. Once a direct update finishes, Restore Backup can no longer use backups made before that update.
+1. Choose **Downpatch** or **Upgrade** and click **Select game folder**. Check the detected path and version. If your copy is missing, click **Choose another folder…** and select the folder containing `DOOMEternalx64vk.exe`.
+2. Choose a **Game Version**. Downpatch lists older builds. Upgrade lists newer builds.
+3. Enter your Steam account name and password. Click **Downpatch** or **Upgrade** and confirm the current and target versions.
+4. Wait for the completion message. With backups enabled, the app verifies the download, checks the installed version again, backs up the affected files and applies the patch.
 
 **Validate files** asks DepotDownloader to run an extra check, which can take longer. It stays on for direct updates. In Download All Files mode the checkbox is disabled. During a download or patch, the main button turns red and changes to **Cancel**. After clicking it, wait for the log to confirm cancellation.
+
+> [!WARNING]
+> With **Back up files before patching** off, the app writes directly to the game folder. If interrupted, repeat the operation with the same folder and target version, keeping backups off. Once it finishes, earlier backups can no longer restore this installation.
 
 <a id="steam"></a>
 
 ## Sign in to Steam
 
-Both modes use the account name you type when signing in to Steam. Your public profile name may be different. If Steam Guard sends an email or authenticator code, enter it in the window that opens. If Steam asks for mobile approval, confirm the sign-in in the Steam app. All eight game depots use the same DepotDownloader session.
+Use the account name you type when signing in to Steam. Your public profile name may be different. If Steam Guard sends an email or authenticator code, enter it in the window that opens. If Steam asks for mobile approval, confirm the sign-in in the Steam app. All eight game depots use the same DepotDownloader session.
 
-To fill in your account name on startup, open **Settings → General**, turn on **Remember Steam account name** and click **OK**. To clear it, turn the option off and click **OK** again. Enter your password each session. When upgrading from an older release, the app clears obsolete sign-in fields from its settings and keeps your language, theme and backup choices. DepotDownloader manages its own Steam session. Steam Guard may ask you to sign in again on a later download.
+<a id="settings"></a>
+
+## Settings
+
+Click the gear icon to open **Settings**. Click **OK** to save changes. Preferences are stored in `%APPDATA%\EternalDownpatcher\settings.json`.
+
+- **Game Files** controls [backups](#support) and [file reuse](#reuse). **Back up files before patching** and **Reuse installed game files** are on by default.
+- **General** lets you remember the game folder and Steam account name independently. Enable **Remember game folder** to keep selected folders available across sessions.
+- **Appearance** lets you change **Application language**. The snowflake toggles falling snow from December 15 through January 7. Use the sun or moon on the main window to switch themes.
+- **Info** shows the app version and links to GitHub and Discord.
+
+<a id="reuse"></a>
+
+## File reuse
+
+#### Reuse installed game files
+
+The app looks in Steam libraries and known game folders. It checks sizes and SHA-1 hashes against the target Steam manifests, combines matching files from multiple copies and downloads the rest. **Output Log** shows how much data the app reused. A separate copy still needs space for the entire game.
+
+#### How much data can I reuse?
+
+These estimates use one complete installation of **DOOM Eternal 6.66r3.2** (Steam build **25216728**) as the only source for **Download All Files**, with drive scanning off.
+
+| Target version | Reusable data | Share of target | Remaining file data |
+|---|---:|---:|---:|
+| 1.0 | 34.07 GB | 77.19% | 10.07 GB |
+| 1.1 | 36.68 GB | 77.97% | 10.36 GB |
+| 3.1 | 54.75 GB | 96.15% | 2.19 GB |
+| 5.0 | 69.59 GB | 95.40% | 3.36 GB |
+| 6.4 | 82.58 GB | 97.30% | 2.29 GB |
+
+The percentage measures how much of the target version matches locally. Steam compression affects actual download size.
+
+#### Search all local drives
+
+Leave this off if the app already finds your copies. For an old copy outside Steam, enable **Settings → Game Files → Reuse installed game files → Search all local drives**. **Drives to skip** excludes selected drives.
+
+**Download All Files** and **Downpatch** check folders that supplied matching files on earlier scans before searching the drives for missing files. **Upgrade** uses known game folders and skips the full scan.
 
 <a id="support"></a>
 
@@ -55,12 +102,47 @@ Close the game and click **Restore Backup**. Choose the game folder if prompted,
 
 **Settings → Game Files → Delete older backups** is off by default. After a successful patch, the app checks the active backup chain for that installation. If it contains at least three backups, it removes the two oldest. With three backups this leaves one restore step. Older, unrelated and already restored copies outside the chain are left alone.
 
-Keep `eternaldownpatcher-backup.json` and the `files` subfolder together. Keep the game's `.DepotDownloader` folder too. It records which backup belongs to the installation. A backup restores replaced game files and removes files the patch added. Your saves and Steam profile are stored separately. If a patched file has since been edited, 1.3.4 stops the restore and names the file. Older backups support fewer checks. A backup without a manifest can't identify files added by the patch.
+Keep `eternaldownpatcher-backup.json` and the `files` subfolder together. Keep the game's `.DepotDownloader` folder too. It records which backup belongs to the installation. A backup restores replaced game files and removes files the patch added. Your saves and Steam profile are stored separately. If a patched file has since been edited, EternalDownpatcher stops the restore and names the file. Older backups support fewer checks. A backup without a manifest can't identify files added by the patch.
 
 If a patch with backups enabled fails or is cancelled while replacing files, the app tries to put the originals back. If recovery fails, keep the backup folder shown in the error message.
 
-### If you get stuck
+<a id="updates"></a>
 
-- **The app can't identify the installed version.** Check that the selected folder contains `DOOMEternalx64vk.exe`. The app looks up its size in the version catalog and checks other files when needed. You can download a separate copy if your build is unknown or modified. If Steam updated the game during a patch download, select the game folder again.
-- **The download has stopped.** Read the last few log lines and check for a Steam Guard request. Check your sign-in details, connection and free disk space.
-- **The download finished but the game won't run.** Click the clipboard icon above the log. The app masks the password and Steam Guard codes you entered. In the **DE Downpatcher Support** thread, include the game version, GPU, driver version and what happens when you launch it. [Modern DOOM Speedrunning Discord](https://discord.gg/dtDa9VZ)
+## Updates
+
+#### EternalDownpatcher
+
+If you're using **1.3.4**, follow the [installation steps](#start) to update manually. Starting with **2.0**, the app checks GitHub at startup. When a newer stable release is available, click the **green arrow** to download and install it. The app restarts after installation. **Upgrade** changes the game version only.
+
+#### DepotDownloader
+
+DepotDownloader is installed from GitHub when needed. The game catalog can specify a particular release. If it differs from the installed version, the app asks before switching, including when the selected version is older. Choose **OK** to install it or **Ignore** to keep the current version until the next prompt. If the check fails, you can keep using the installed downloader.
+
+<a id="faq"></a>
+
+## FAQ and troubleshooting
+
+#### The download finished but the game won't launch. What should I share?
+
+Keep Steam signed in and make sure you're launching the intended copy. Use the clipboard icon above the log, remove personal details and post the relevant lines in **DE Downpatcher Support** on the [Modern DOOM Speedrunning Discord](https://discord.gg/dtDa9VZ). Include the mode, game version, GPU, driver version and the exact error.
+
+#### Why is the Upgrade list disabled?
+
+Select a recognized installation first. If it already has the latest supported build, there is no newer version to select.
+
+#### Why is my installation unrecognized?
+
+Check that the folder contains `DOOMEternalx64vk.exe`. The app uses its size and, when needed, other files to identify the build. If Steam changed the game during a download, select the folder again. For an unknown or modified build, [download a separate copy](#separate).
+
+#### The download seems stuck. What should I check?
+
+Read **Output Log**, check for a Steam Guard prompt and verify your connection, login and free space. Verifying or copying large files can take several minutes on an HDD.
+
+#### I'm getting a "The server is not reachable" error. What should I do?
+
+This error may occur when Denuvo is unable to reach its activation servers.
+
+Make sure Steam is running in online mode and check whether your firewall is blocking `DOOMEternalx64vk.exe`. If necessary, allow the executable through your firewall and click **Retry**.
+
+> [!NOTE]
+> This issue can occur even if all game files have been downloaded and verified successfully.
