@@ -1,6 +1,4 @@
-# A [DOOM Eternal](https://store.steampowered.com/app/782330/DOOM_Eternal/) Downpatcher for Steam users
-
-## Eternal Downpatcher
+# A DOOM Eternal Downpatcher for Steam users
 
 ![Preview](https://github.com/mrshadowq5/EternalDownpatcher/blob/main/assets/preview.png?raw=true)
 
