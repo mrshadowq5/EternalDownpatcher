@@ -109,6 +109,21 @@ internal sealed class WindowGradient
     }
 }
 
+internal static class WindowMotion
+{
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    private static extern bool ReadSystemParameter(uint action, uint parameter, out int value, uint flags);
+
+    internal static bool Enabled => !SystemInformation.HighContrast &&
+        ReadSystemParameter(0x1042, 0, out int enabled, 0) && enabled != 0; // SPI_GETCLIENTAREAANIMATION
+
+    internal static double OpenProgress(long start)
+    {
+        double t = Math.Min(1, Stopwatch.GetElapsedTime(start).TotalMilliseconds / 190);
+        return 1 - Math.Pow(1 - t, 3);
+    }
+}
+
 internal static class WindowCaption
 {
     internal const int Height = 30;
@@ -468,7 +483,7 @@ public sealed partial class MainForm
         Color muted = LerpColor(palette.FormBack, palette.TextColor, 0.65);
         _versionLabel.ForeColor = enabled ? palette.TextColor : muted;
         _versionComboBox.EdgeColor = LerpColor(palette.InputBack, palette.InputBorder, enabled ? 0.78 : 0.42);
-        _versionComboBox.FocusColor = palette.AccentColor;
+        _versionComboBox.SelectionAccent = palette.AccentColor;
         _versionComboBox.Invalidate();
         _versionComboBox.ForeColor = enabled ? palette.InputFore : muted;
         _versionComboBox.BackColor = enabled ? palette.InputBack : LerpColor(palette.FormBack, palette.InputBack, 0.5);
@@ -1342,151 +1357,352 @@ internal sealed class InputFrame : Panel
     }
 }
 
+// Wheel timing follows Firefox's cubic Bezier model. Positions are in pixels, time in milliseconds.
+internal sealed class WheelScrollAnimation
+{
+    private double _start, _previous, _oldest, _from, _to, _x1, _y1;
+    internal double Duration { get; private set; }
+
+    internal void MoveTo(double now, int from, int to, bool continuing)
+    {
+        double velocity = 0;
+        if (continuing && now < _start + Duration)
+            _from = Sample(now, out velocity);
+        else
+        {
+            _from = from;
+            (_start, _previous, _oldest) = (now - 100, now - 200, now - 300);
+        }
+
+        // Twice the mean of the three most recent wheel intervals.
+        Duration = Math.Clamp((now - _oldest) * (2.0 / 3), 50, 200);
+        (_start, _previous, _oldest) = (now, _start, _previous);
+        _to = to;
+
+        // Carry the current speed into the next segment, but never coast in the wrong direction.
+        double slope = _to == _from ? 0 : Math.Max(0, velocity * Duration / (_to - _from));
+        _x1 = 0.25 / Math.Sqrt(1 + slope * slope);
+        _y1 = slope * _x1;
+    }
+
+    internal double Sample(double now, out double velocity)
+    {
+        velocity = 0;
+        if (now >= _start + Duration) return _to;
+        double time = Math.Clamp((now - _start) / Duration, 0, 1);
+        // Invert the time axis of the curve with control points (x1, y1) and (0.6, 1).
+        double u = time, dx = 0;
+        for (int i = 0; i < 6; i++)
+        {
+            double v = 1 - u;
+            double x = u * (3 * v * v * _x1 + 1.8 * v * u + u * u);
+            dx = 3 * (v * v * _x1 + 2 * v * u * (0.6 - _x1) + 0.4 * u * u);
+            if (Math.Abs(x - time) < 0.000001) break;
+            u = Math.Clamp(u + (time - x) / dx, 0, 1);
+        }
+        double remaining = 1 - u;
+        double y = u * (3 * remaining * remaining * _y1 + u * (3 - 2 * u));
+        double dy = 3 * remaining * (remaining * _y1 + 2 * u * (1 - _y1));
+        velocity = (_to - _from) * dy / (Duration * dx);
+        return _from + (_to - _from) * y;
+    }
+}
+
 internal sealed class VersionComboBox : ComboBox
 {
     internal Color EdgeColor;
-    internal Color FocusColor;
+    internal Color SelectionAccent;
 
     internal VersionComboBox() => SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
         ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ComboBoxInfo
-    {
-        public int Size;
-        public Rectangle ItemBounds, ButtonBounds; // Native RECTs, used only for their layout.
-        public uint ButtonState;
-        public nint Combo, Item, List;
-    }
-
-    [DllImport("user32.dll")]
-    private static extern bool GetComboBoxInfo(nint combo, ref ComboBoxInfo info);
-
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SetWindowTheme(nint window, string? theme, string? classes);
 
-    private nint _themedPopup;
-    private string? _popupTheme;
-
-    protected override void OnHandleDestroyed(EventArgs e)
+    private sealed class ChoiceList : ListBox
     {
-        _themedPopup = 0;
-        base.OnHandleDestroyed(e);
-    }
+        internal Color SelectionColor;
+        private string? _theme;
 
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        ApplyPopupTheme();
-    }
-
-    protected override void OnBackColorChanged(EventArgs e)
-    {
-        base.OnBackColorChanged(e);
-        if (IsHandleCreated) ApplyPopupTheme();
-    }
-
-    private void ApplyPopupTheme()
-    {
-        // The popup owns its scrollbar and has a separate HWND from the closed field.
-        var info = new ComboBoxInfo { Size = Marshal.SizeOf<ComboBoxInfo>() };
-        if (GetComboBoxInfo(Handle, ref info) && info.List != 0)
+        internal void RefreshScrollBar()
         {
             string? theme = SystemInformation.HighContrast ? null :
                 BackColor.GetBrightness() < 0.5f ? "DarkMode_Explorer" : "Explorer";
-            if ((_themedPopup != info.List || _popupTheme != theme) && SetWindowTheme(info.List, theme, null) == 0)
+            if (_theme != theme && SetWindowTheme(Handle, theme, null) == 0) _theme = theme;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            _theme = null;
+            RefreshScrollBar();
+        }
+
+        protected override bool IsInputKey(Keys keyData) =>
+            (keyData & Keys.KeyCode) is Keys.Enter or Keys.Escape or Keys.F4 or Keys.Tab || base.IsInputKey(keyData);
+
+        private readonly System.Windows.Forms.Timer _scroll = new() { Interval = 15 };
+        private readonly WheelScrollAnimation _wheel = new();
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private int _displayY;
+
+        internal ChoiceList()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
+            _scroll.Tick += (_, _) => AdvanceScroll();
+        }
+
+        internal void StopScroll() => _scroll.Stop();
+
+        private void AdvanceScroll()
+        {
+            _displayY = (int)Math.Round(_wheel.Sample(_clock.Elapsed.TotalMilliseconds, out _));
+            if (_displayY == TopIndex * ItemHeight) _scroll.Stop();
+            Invalidate();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int wheel = 0x020A, verticalScroll = 0x0115, keyDown = 0x0100, leftDown = 0x0201;
+            bool navigation = m.Msg == keyDown && (Keys)m.WParam is
+                Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown;
+            if (m.Msg is wheel or verticalScroll || navigation)
             {
-                _themedPopup = info.List;
-                _popupTheme = theme;
+                // Let Windows handle wheel deltas and scrollbar input without its synchronous per-row animation.
+                int before = TopIndex;
+                BeginUpdate();
+                try
+                {
+                    base.WndProc(ref m);
+                    if (m.Msg == wheel && _scroll.Enabled && TopIndex != before)
+                    {
+                        // A quick reversal should start from the visible row, not a queued destination.
+                        int step = TopIndex - before;
+                        if ((TopIndex * ItemHeight - _displayY) * step < 0)
+                            TopIndex = Math.Max(0, (int)Math.Round((double)_displayY / ItemHeight) + step);
+                    }
+                }
+                finally { EndUpdate(); }
+                if (m.Msg != wheel || !WindowMotion.Enabled) _scroll.Stop();
+                else if (TopIndex != before)
+                {
+                    _wheel.MoveTo(_clock.Elapsed.TotalMilliseconds, before * ItemHeight, TopIndex * ItemHeight, _scroll.Enabled);
+                    _scroll.Start();
+                    AdvanceScroll();
+                }
+                Invalidate();
+                return;
             }
+            if (_scroll.Enabled && m.Msg == leftDown)
+            {
+                // Keep the row under the pointer selected even during a fast scroll.
+                _scroll.Stop();
+                int y = (short)(m.LParam.ToInt64() >> 16);
+                int index = (_displayY + y) / ItemHeight;
+                BeginUpdate();
+                try { TopIndex = Math.Max(0, index - y / ItemHeight); }
+                finally { EndUpdate(); }
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            bool contrast = SystemInformation.HighContrast;
+            g.Clear(contrast ? SystemColors.Window : BackColor);
+            int height = ItemHeight;
+            int selectedIndex = SelectedIndex;
+            int offset = _scroll.Enabled ? _displayY : Math.Max(0, TopIndex) * height;
+            int inset = LogicalToDeviceUnits(5);
+            using var highlight = new SolidBrush(contrast ? SystemColors.Highlight : SelectionColor);
+            for (int i = offset / height, y = i * height - offset; i < Items.Count && y < ClientSize.Height; i++, y += height)
+            {
+                bool selected = i == selectedIndex;
+                if (selected) g.FillRectangle(highlight, 0, y, ClientSize.Width, height);
+                Color ink = contrast ? (selected ? SystemColors.HighlightText : SystemColors.WindowText) : ForeColor;
+                var bounds = new Rectangle(inset, y, ClientSize.Width - 2 * inset, height);
+                TextRenderer.DrawText(g, GetItemText(Items[i]), Font, bounds, ink, TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        protected override void OnSelectedIndexChanged(EventArgs e)
+        {
+            base.OnSelectedIndexChanged(e);
+            Invalidate();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _scroll.Dispose();
+            base.Dispose(disposing);
         }
     }
 
-    private sealed class VersionList : ListBox
+    private sealed class ChoicePopup : ToolStripDropDown
     {
-        protected override bool IsInputKey(Keys keyData) =>
-            (keyData & Keys.KeyCode) is Keys.Enter or Keys.Escape or Keys.F4 or Keys.Tab || base.IsInputKey(keyData);
+        private readonly System.Windows.Forms.Timer _motion = new() { Interval = 15 };
+        private long _started;
+        private int _targetY, _travel;
+
+        internal ChoicePopup()
+        {
+            AutoSize = false;
+            Padding = new Padding(1);
+            DropShadowEnabled = false;
+            _motion.Tick += (_, _) =>
+            {
+                double progress = WindowMotion.OpenProgress(_started);
+                Top = _targetY + (int)Math.Round(_travel * (1 - progress));
+                Opacity = 0.08 + 0.92 * progress;
+                if (progress >= 1) _motion.Stop();
+            };
+        }
+
+        internal void Open(Control field)
+        {
+            var anchor = field.RectangleToScreen(field.ClientRectangle);
+            var area = Screen.FromControl(field).WorkingArea;
+            bool above = anchor.Bottom + Height > area.Bottom && anchor.Top - Height >= area.Top;
+            int targetY = above ? anchor.Top - Height : anchor.Bottom;
+            int space = above ? targetY - area.Top : area.Bottom - targetY - Height;
+            _travel = Math.Clamp(space, 0, field.LogicalToDeviceUnits(6)) * (above ? -1 : 1);
+            bool animate = WindowMotion.Enabled && SystemInformation.IsComboBoxAnimationEnabled;
+            Opacity = animate ? 0.08 : 1;
+            Show(field, new Point(0, targetY - anchor.Top + (animate ? _travel : 0)));
+            if (!animate || !Visible) return;
+            _targetY = Top - _travel;
+            _started = Stopwatch.GetTimestamp();
+            _motion.Start();
+        }
+
+        protected override void OnClosed(ToolStripDropDownClosedEventArgs e)
+        {
+            _motion.Stop();
+            base.OnClosed(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _motion.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
-    private ToolStripDropDown? _versionPopup;
-    private ListBox? _choices;
+    private ChoicePopup? _popup;
+    private ChoiceList? _choices;
     private bool _dismissedByField;
 
-    // The full version list should open immediately, even when Windows animates native combo popups.
-    internal bool UseQuickList;
     protected override void WndProc(ref Message m)
     {
-        if (UseQuickList)
+        switch (m.Msg)
         {
-            switch (m.Msg)
-            {
-                case 0x0201: // WM_LBUTTONDOWN
-                case 0x0203: // WM_LBUTTONDBLCLK
-                    Focus();
-                    if (!_dismissedByField) ShowVersions(_versionPopup?.Visible != true);
-                    _dismissedByField = false;
-                    return;
-                case 0x014F: // CB_SHOWDROPDOWN (also used by accessibility clients)
-                    ShowVersions(m.WParam != 0);
-                    m.Result = 1;
-                    return;
-                case 0x0157: // CB_GETDROPPEDSTATE
-                    m.Result = _versionPopup?.Visible == true ? 1 : 0;
-                    return;
-            }
+            case 0x0201: // WM_LBUTTONDOWN
+            case 0x0203: // WM_LBUTTONDBLCLK
+                Focus();
+                if (!_dismissedByField) ShowChoices(_popup?.Visible != true);
+                _dismissedByField = false;
+                return;
+            case 0x014F: // CB_SHOWDROPDOWN
+                ShowChoices(m.WParam != 0);
+                m.Result = 1;
+                return;
+            case 0x0157: // CB_GETDROPPEDSTATE
+                m.Result = _popup?.Visible == true ? 1 : 0;
+                return;
         }
         base.WndProc(ref m);
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (UseQuickList && keyData is Keys.F4 or (Keys.Alt | Keys.Down))
+        if (keyData is Keys.F4 or (Keys.Alt | Keys.Down))
         {
-            ShowVersions(_versionPopup?.Visible != true);
+            ShowChoices(_popup?.Visible != true);
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    private void ShowVersions(bool show)
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (_popup is null) Application.Idle += PrepareOnIdle;
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        Application.Idle -= PrepareOnIdle;
+        _popup?.Close();
+        base.OnHandleDestroyed(e);
+    }
+
+    private void PrepareOnIdle(object? sender, EventArgs e)
+    {
+        Application.Idle -= PrepareOnIdle;
+        if (IsHandleCreated && !Disposing && !IsDisposed) PreparePopup();
+    }
+
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_choices), nameof(_popup))]
+    private void PreparePopup()
+    {
+        if (_choices != null && _popup != null) return;
+        _choices = new ChoiceList
+        {
+            BorderStyle = BorderStyle.None, IntegralHeight = false, Margin = Padding.Empty,
+            DrawMode = DrawMode.OwnerDrawFixed
+        };
+        _choices.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left && _choices.IndexFromPoint(e.Location) >= 0)
+                CommitChoice();
+        };
+        _choices.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode is not (Keys.Enter or Keys.Escape or Keys.F4 or Keys.Tab) &&
+                !(e.Alt && e.KeyCode == Keys.Up)) return;
+            e.SuppressKeyPress = true;
+            if (e.KeyCode != Keys.Escape) CommitChoice();
+            else CloseAndFocus();
+            if (e.KeyCode == Keys.Tab)
+                Parent?.SelectNextControl(this, !e.Shift, true, true, true);
+        };
+        var host = new ToolStripControlHost(_choices) { AutoSize = false, Padding = Padding.Empty, Margin = Padding.Empty };
+        _popup = new ChoicePopup();
+        _popup.Items.Add(host);
+        _popup.Closing += (_, e) =>
+            _dismissedByField = e.CloseReason == ToolStripDropDownCloseReason.AppClicked &&
+                ClientRectangle.Contains(PointToClient(Cursor.Position));
+        _popup.Closed += (_, _) =>
+        {
+            _choices.StopScroll();
+            OnDropDownClosed(EventArgs.Empty);
+        };
+        _choices.Font = Font;
+        _choices.BackColor = BackColor;
+        _popup.AllowTransparency = true;
+        _ = _popup.Handle;
+        _ = _choices.Handle;
+    }
+
+    private void ShowChoices(bool show)
     {
         if (!show || !Enabled || Items.Count == 0)
         {
-            _versionPopup?.Close();
+            _popup?.Close();
             return;
         }
-        if (_versionPopup?.Visible == true) return;
-        if (_choices == null)
-        {
-            _choices = new VersionList { BorderStyle = BorderStyle.None, IntegralHeight = false, Margin = Padding.Empty };
-            _choices.MouseUp += (_, e) =>
-            {
-                if (e.Button == MouseButtons.Left && _choices.IndexFromPoint(e.Location) >= 0)
-                    CommitVersion();
-            };
-            _choices.KeyDown += (_, e) =>
-            {
-                if (e.KeyCode is not (Keys.Enter or Keys.Escape or Keys.F4 or Keys.Tab) &&
-                    !(e.Alt && e.KeyCode == Keys.Up)) return;
-                e.SuppressKeyPress = true;
-                if (e.KeyCode != Keys.Escape) CommitVersion();
-                else _versionPopup!.Close();
-                if (e.KeyCode == Keys.Tab)
-                    Parent?.SelectNextControl(this, !e.Shift, true, true, true);
-            };
-            var host = new ToolStripControlHost(_choices) { AutoSize = false, Padding = Padding.Empty, Margin = Padding.Empty };
-            _versionPopup = new ToolStripDropDown { AutoSize = false, Padding = new Padding(1), DropShadowEnabled = false };
-            _versionPopup.Items.Add(host);
-            _versionPopup.Closing += (_, e) =>
-                _dismissedByField = e.CloseReason == ToolStripDropDownCloseReason.AppClicked &&
-                    ClientRectangle.Contains(PointToClient(Cursor.Position));
-            _versionPopup.Closed += (_, _) => OnDropDownClosed(EventArgs.Empty);
-        }
+        if (_popup?.Visible == true) return;
+        PreparePopup();
         OnDropDown(EventArgs.Empty);
         _choices.BeginUpdate();
         try
         {
             _choices.Font = Font;
+            _choices.ItemHeight = Font.Height + LogicalToDeviceUnits(3);
+            _choices.SelectionColor = MainForm.LerpColor(BackColor, SelectionAccent, 0.32);
             _choices.BackColor = BackColor;
             _choices.ForeColor = ForeColor;
             _choices.AccessibleName = AccessibleName ?? "Game Version";
@@ -1496,25 +1712,49 @@ internal sealed class VersionComboBox : ComboBox
             _choices.TopIndex = Math.Max(0, SelectedIndex - 3);
         }
         finally { _choices.EndUpdate(); }
-        _versionPopup!.BackColor = EdgeColor;
-        _versionPopup.Size = new Size(DropDownWidth, Math.Min(7, Items.Count) * _choices.ItemHeight + 2);
-        _versionPopup.Items[0].Size = new Size(_versionPopup.Width - 2, _versionPopup.Height - 2);
-        _versionPopup.Show(this, new Point(0, Height));
-        SetWindowTheme(_choices.Handle, SystemInformation.HighContrast ? null :
-            BackColor.GetBrightness() < 0.5f ? "DarkMode_Explorer" : "Explorer", null);
-        _choices.Focus();
+        _popup.BackColor = EdgeColor;
+        _popup.Size = new Size(DropDownWidth, Math.Min(7, Items.Count) * _choices.ItemHeight + 2);
+        _popup.Items[0].Size = new Size(_popup.Width - 2, _popup.Height - 2);
+        _choices.RefreshScrollBar();
+        _popup.Open(this);
+        if (_popup.Visible) _choices.Focus();
     }
 
-    private void CommitVersion()
+    protected override void OnVisibleChanged(EventArgs e)
     {
-        SelectedIndex = _choices!.SelectedIndex;
-        OnSelectionChangeCommitted(EventArgs.Empty);
-        _versionPopup!.Close();
+        if (!Visible) _popup?.Close();
+        base.OnVisibleChanged(e);
+    }
+
+    protected override void OnEnabledChanged(EventArgs e)
+    {
+        if (!Enabled) _popup?.Close();
+        base.OnEnabledChanged(e);
+    }
+
+    private void CommitChoice()
+    {
+        if (_choices!.SelectedItem is { } item && Items.Contains(item))
+        {
+            SelectedItem = item;
+            OnSelectionChangeCommitted(EventArgs.Empty);
+        }
+        CloseAndFocus();
+    }
+
+    private void CloseAndFocus()
+    {
+        _popup?.Close();
+        if (CanFocus) Focus();
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _versionPopup?.Dispose();
+        if (disposing)
+        {
+            _popup?.Dispose();
+            _popup = null;
+        }
         base.Dispose(disposing);
     }
 
@@ -1524,13 +1764,9 @@ internal sealed class VersionComboBox : ComboBox
         Invalidate();
     }
 
-    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
-
     protected override void OnPaint(PaintEventArgs e)
     {
-        Color edge = Focused && Enabled ? FocusColor : EdgeColor;
-        ActionButton.PaintSurface(e.Graphics, this, BackColor, edge, Color.Empty);
+        ActionButton.PaintSurface(e.Graphics, this, BackColor, EdgeColor, Color.Empty);
         int inset = LogicalToDeviceUnits(6);
         int center = Width - LogicalToDeviceUnits(11);
         var textBounds = Rectangle.FromLTRB(inset, 0, center - inset, Height);
