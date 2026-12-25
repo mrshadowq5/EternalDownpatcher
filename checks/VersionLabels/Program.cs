@@ -1048,6 +1048,10 @@ internal static class Checks
         foreach (string folder in new[] { source, other })
             File.WriteAllText(Path.Combine(folder, "DOOMEternalx64vk.exe"), "source fixture");
         output.Text = standalone;
+        Assert(label.Text == "", "No source path should be shown before discovery");
+        typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { other });
+        Call(form, "UpdateReuseSource");
+        Assert(label.Text == "Copying files from… " + other, "Automatic discovery should show the source path");
         void Pick(string? path, bool forReuse) => WaitForUiTask((Task)Call(form, "ChooseGameFolderAsync", path, forReuse)!);
         Pick(source, true);
         Assert(output.Text == standalone && Field<string?>(form, "_doomRootFolder") is null &&
@@ -1105,7 +1109,8 @@ internal static class Checks
         }
         Pick(null, true);
         Call(form, "ValidateReuseDestination", source);
-        Assert(Field<string?>(form, "_reuseSourceFolder") is null && !label.Text.Contains(source) &&
+        Assert(Field<string?>(form, "_reuseSourceFolder") is null && label.Text.Contains(other) &&
+            Field<ToolTip>(form, "_versionToolTip").GetToolTip(label)!.Contains(source) &&
             prefs.GameFolder == target && output.Text == standalone, "Automatic search changed the selected installation or destination");
     }
 

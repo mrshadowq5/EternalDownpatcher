@@ -263,21 +263,12 @@ public sealed partial class MainForm : Form
         {
             _reuseSourceLabel.Text = hint = L("ReuseDisabled");
         }
-        else if (_reuseSourceFolder is { } selected)
-        {
-            _reuseSourceLabel.Text = LF("ReuseFrom", selected);
-            hint = selected;
-        }
         else
         {
-            string[] sources = _discoveredFolders.Concat(KnownFolders()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            _reuseSourceLabel.Text = sources.Length switch
-            {
-                0 => L("AutoReuse"),
-                1 => L("SingleSource"),
-                _ => LF("AvailableSources", sources.Length)
-            };
-            hint = sources.Length > 0 ? string.Join(Environment.NewLine, sources) : L("ReuseFilesFromHint");
+            string[] sources = _reuseSourceFolder is { } selected ? [selected]
+                : _discoveredFolders.Concat(KnownFolders()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            _reuseSourceLabel.Text = sources.Length == 0 ? "" : LF("CopyingFrom", string.Join("  ·  ", sources));
+            hint = string.Join(Environment.NewLine, sources);
         }
         _versionToolTip.SetToolTip(_reuseSourceLabel, hint);
     }

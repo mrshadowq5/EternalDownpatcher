@@ -48,14 +48,7 @@ internal static class UiText
             "Choose a game folder.",
             "Выберите папку игры.",
             "Elige una carpeta del juego."),
-        ["SingleSource"] = (
-            "1 folder found",
-            "Найдена 1 папка",
-            "1 carpeta encontrada"),
-        ["AvailableSources"] = (
-            "{0} folders found",
-            "Найдено папок: {0}",
-            "{0} carpetas encontradas"),
+        ["CopyingFrom"] = ("Copying files from… {0}", "Копирование файлов из… {0}", "Copiando archivos de… {0}"),
         ["AutoReuse"] = ("Find matching files automatically", "Искать подходящие файлы автоматически", "Buscar archivos compatibles automáticamente"),
         ["ReuseDisabled"] = (
             "File reuse is off in Settings → Game Files.",
