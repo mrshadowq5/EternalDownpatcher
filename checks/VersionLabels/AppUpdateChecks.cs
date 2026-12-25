@@ -22,7 +22,7 @@ internal static class AppUpdateChecks
         if (Path.GetFileName(archive) != name) throw new InvalidDataException($"Expected release asset {name}");
         byte[] zip = await File.ReadAllBytesAsync(archive);
         string digest = Convert.ToHexString(SHA256.HashData(zip));
-        var release = new AppRelease(version, new Uri("https://example.invalid/" + name), digest, "");
+        var release = new AppRelease(version, new Uri("https://example.invalid/" + name), digest);
         using var client = new HttpClient(new Reply(zip));
         string install = AppContext.BaseDirectory;
         string stage = await AppUpdater.PrepareAsync(install, release, client, new Progress<DepotSetupProgress>(), default);
@@ -107,7 +107,7 @@ internal static class AppUpdateChecks
             var firstDeadline = DateTimeOffset.UtcNow.AddMilliseconds(200);
             var reports = new List<bool>();
             int requests = 0;
-            var expected = new AppRelease("1.3.5", new Uri("https://example.invalid/update.zip"), "", "");
+            var expected = new AppRelease("1.3.5", new Uri("https://example.invalid/update.zip"), "");
             var result = await new AppUpdateRetry(folder).CheckAsync(token =>
             {
                 if (++requests == 1) throw new AppUpdateRateLimitException(firstDeadline);
@@ -203,7 +203,7 @@ internal static class AppUpdateChecks
         string digest = Convert.ToHexString(SHA256.HashData(bytes));
         HttpClient Metadata(bool beta) => new(new Reply(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            draft = false, prerelease = beta, tag_name = number, body = "Release notes",
+            draft = false, prerelease = beta, tag_name = number,
             assets = new[] { new { name, browser_download_url = url.AbsoluteUri, digest = "sha256:" + digest } }
         })));
         using var stable = Metadata(false);

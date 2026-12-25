@@ -12,7 +12,7 @@ namespace EternalDownpatcher.WinForms;
 
 #region Release discovery, installation and retries
 
-internal sealed record AppRelease(string Version, Uri Download, string Sha256, string Notes);
+internal sealed record AppRelease(string Version, Uri Download, string Sha256);
 
 internal static class AppUpdater
 {
@@ -52,7 +52,7 @@ internal static class AppUpdater
             if (digest is null || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ||
                 digest.Length != 71 || !digest[7..].All(Uri.IsHexDigit))
                 throw new InvalidDataException("Missing release archive SHA-256.");
-            return new(number, new Uri(url), digest[7..], release.GetProperty("body").GetString() ?? "");
+            return new(number, new Uri(url), digest[7..]);
         }
         return null;
     }
@@ -86,7 +86,7 @@ internal static class AppUpdater
             if (!row.Contains($"href=\"{download.AbsolutePath}\"", StringComparison.Ordinal)) continue;
             var digest = Regex.Match(row, @">sha256:([a-fA-F0-9]{64})<");
             if (!digest.Success) throw new InvalidDataException("Missing release archive SHA-256.");
-            return new(number, download, digest.Groups[1].Value, "");
+            return new(number, download, digest.Groups[1].Value);
         }
         return null;
     }

@@ -20,6 +20,13 @@
       "name": "1.1",
       "displayName": "1.1",
       "size": "451225088",
+      "detectionFiles": [
+        {
+          "path": "DOOMEternalx64vk.exe",
+          "size": 451225088,
+          "sha1": "df3b23fc7e5daf2520dfecf1850981540b3bf039"
+        }
+      ],
       "manifestIds": [
         "3892274199857968095",
         "6420993562550722180",

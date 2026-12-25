@@ -114,10 +114,11 @@ internal static class Checks
             Assert(Value<string>(found, "Name") == Value<string>(build, "Name"), "The download receipt identified the wrong build for " + Value<string>(build, "Name"));
         }
 
-        // Changing a label should leave the file list and the order of builds alone
+        // Catalog labels must not affect the names used for file lists.
         Call(form, "ApplyVersionData", data);
-        string fileList = (string)Call(form, "FindRawFileListPath", "6.66.4")!;
-        Assert(Path.GetFileName(fileList) == "6.66.4.txt", "Rev 3.1 no longer uses its original file list");
+        var revision = loaded.Cast<object>().Single(v => Value<string>(v, "Name") == "6.66.4");
+        Assert(File.Exists(Path.Combine(Field<string>(form, "_versionDataFolder"), Value<string>(revision, "Name") + ".txt")),
+            "Rev 3.1 lost its original file list");
         typeof(MainForm).GetField("_installedVersion", Hidden)!.SetValue(form, loaded[loaded.Count - 1]);
         Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
         Call(form, "RefreshDownpatchVersions", true);
@@ -143,10 +144,9 @@ internal static class Checks
         CheckWheelMotion();
         CheckChoicePopups();
         CheckLibraryDiscovery(scratch);
-        CheckUpdateDialog();
-        CheckLateAppUpdateCancellation();
+        CheckLateCancellation(appUpdate: true);
+        CheckLateCancellation(appUpdate: false);
         Task.Run(() => CheckDriveReuseAsync(scratch)).GetAwaiter().GetResult();
-        CheckUpdatePreviews();
         CheckWindowGradients();
         CheckUpdateButton(scratch);
         Task.Run(() => AppUpdateChecks.RunAsync(scratch)).GetAwaiter().GetResult();
@@ -188,17 +188,38 @@ internal static class Checks
         Assert(prefs.GameFolder == old && prefs.KnownGameFolders.ToHashSet().SetEquals([old, folder]),
             "New standalone download replaced the preferred patch target");
         var testVersion = JsonNode.Parse(File.ReadAllText(Path.Combine(Environment.CurrentDirectory, "data", "versions.json")))!;
-        testVersion["versions"]!.AsArray().First(v => v!["name"]!.GetValue<string>() == "1.1")!["size"] = "3";
+        var oneOne = testVersion["versions"]!.AsArray().First(v => v!["name"]!.GetValue<string>() == "1.1")!;
+        oneOne["size"] = "3";
+        var fingerprint = oneOne["detectionFiles"]![0]!;
+        Assert(fingerprint["path"]!.GetValue<string>() == "DOOMEternalx64vk.exe", "1.1 needs an executable fingerprint");
+        fingerprint["size"] = 3;
+        fingerprint["sha1"] = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData("old"u8));
         string json = Path.Combine(WriteCatalog(scratch, "discovery-catalog", testVersion), "versions.json");
         var catalog = Call(null, "ReadVersionsJson", json, true);
         var detected = typeof(MainForm).GetMethod("IdentifyVersion", Hidden)!.Invoke(null, [old, catalog, null]);
         Assert(detected != null && Value<string>(detected, "Name") == "1.1", "Did not identify the known 1.1 copy");
+        File.WriteAllText(Path.Combine(old, "DOOMEternalx64vk.exe"), "bad");
+        Assert(typeof(MainForm).GetMethod("IdentifyVersion", Hidden)!.Invoke(null, [old, catalog, null]) is null,
+            "An executable of the right size but wrong hash was identified as 1.1");
+        File.WriteAllText(Path.Combine(old, "DOOMEternalx64vk.exe"), "old");
         var page = (TaskDialogPage)Call(form, "BuildExistingCopyPage", "1.1", new string[] { old })!;
         Assert(page.Heading?.Contains("1.1") == true && page.Buttons.Count == 3 && Equals(page.Buttons[0].Tag, old) &&
             page.Buttons[1].Tag is true && page.Buttons[2] == TaskDialogButton.Cancel,
             "The local-copy prompt did not offer open, create, and cancel without Steam sign-in");
         Assert(Call(form, "BuildExistingCopyPage", "1.1", Array.Empty<string>()) is null, "Offered a nonexistent copy");
         CheckRestoreAndConfirmation(form, old, (IList)catalog!, scratch);
+        string partial = Directory.CreateDirectory(Path.Combine(scratch, "partial-1.1")).FullName;
+        File.WriteAllText(Path.Combine(partial, "DOOMEternalx64vk.exe"), "old");
+        string metadata = Directory.CreateDirectory(Path.Combine(partial, ".DepotDownloader")).FullName;
+        File.WriteAllText(Path.Combine(metadata, "eternaldownpatcher-download.json"), JsonSerializer.Serialize(new
+        {
+            FormatVersion = 1, ManifestIds = Value<string[]>(detected!, "ManifestIds"), Completed = false
+        }));
+        Call(form, "TrackFolder", partial, false);
+        var copies = (Task)Call(form, "ReadCopiesAsync", detected)!;
+        WaitForUiTask(copies);
+        var match = Value<IEnumerable>(copies, "Result").Cast<object>().Single(copy => Value<string>(copy, "Folder") == partial);
+        Assert(Value<object?>(match, "Version") is null, "An incomplete separate download was offered as a finished copy");
     }
 
     private static void CheckRestoreAndConfirmation(MainForm form, string game, IList catalog, string scratch)
@@ -230,7 +251,7 @@ internal static class Checks
         }
     }
 
-    private static void CheckLateAppUpdateCancellation()
+    private static void CheckLateCancellation(bool appUpdate)
     {
         var result = Dialogs.ShowProgress(null, "en", false, (_, token) =>
         {
@@ -243,8 +264,8 @@ internal static class Checks
                 Assert(token.IsCancellationRequested, "The test did not cancel before the UI handled completion");
             }));
             return staged.Task;
-        }, out var error, appUpdate: true);
-        Assert(result == DialogResult.Cancel && error is null, "Late cancellation would launch the update installer");
+        }, out var error, appUpdate: appUpdate, operationKey: appUpdate ? null : "CheckingCopy");
+        Assert(result == DialogResult.Cancel && error is null, "Late cancellation allowed an installer or folder to open");
     }
 
     private static void WaitForUiTask(Task task)
@@ -291,7 +312,7 @@ internal static class Checks
             window.ShowInTaskbar = false;
             window.Opacity = 0;
             window.Show();
-            if (window == settings) Call(settings, "ShowLanguagePage");
+            if (window == settings) Call(settings, "ShowGeneralPage");
             var field = Field<ComboBox>(window, window == main ? "_versionComboBox" : "_languageComboBox");
             int original = field.SelectedIndex;
             field.DroppedDown = true;
@@ -350,9 +371,9 @@ internal static class Checks
             cleanup.Checked = true;
             Assert(note.Visible && note.Top >= cleanup.Bottom && note.Left > cleanup.Left, "Cleanup note is misplaced");
             backup.Checked = false;
-            Assert(!cleanup.Visible && !note.Visible, "Disabled backups left a cleanup explanation visible");
+            Assert(!dialog.CreateBackup && !cleanup.Visible && !note.Visible, "Disabled backups left a cleanup explanation visible");
             backup.Checked = true;
-            Assert(cleanup.Checked && note.Visible, "Re-enabling backups lost the cleanup preference");
+            Assert(dialog.CreateBackup && cleanup.Checked && note.Visible, "Re-enabling backups lost the cleanup preference");
             var firstLabel = page.Controls[0];
             Assert(!drives.Visible && scan.Enabled, "Drive exclusions are visible before enabling drive search");
             scan.Checked = true;
@@ -363,21 +384,32 @@ internal static class Checks
             for (int language = 0; language < 3; language++)
             {
                 Call(dialog, "ShowInfoPage");
-                Call(dialog, "ShowLanguagePage");
+                var infoPage = Field<Panel>(dialog, "_infoPage");
+                Assert(infoPage.Controls.Contains(Field<Label>(dialog, "_versionLabel")) && infoPage.Controls.OfType<Panel>()
+                    .SelectMany(row => row.Controls.OfType<LinkLabel>()).Select(link => link.Text)
+                    .ToHashSet().SetEquals(["GitHub", "MDSR Discord"]), "Info should show the version and both links");
+                var general = Field<Button>(dialog, "_generalTabButton");
+                general.PerformClick();
                 var combo = Field<ComboBox>(dialog, "_languageComboBox");
                 var host = combo.Parent;
                 combo.Focus();
                 combo.SelectedIndex = language;
+                foreach (string key in new[] { "HelpText", "Contact" })
+                {
+                    string text = MainForm.T(dialog.SelectedLanguage, key);
+                    Assert(text != key && infoPage.Controls.OfType<Label>().Any(label => label.Text == text),
+                        $"Missing localized {key} on Info for {dialog.SelectedLanguage}");
+                }
                 Assert(combo.Focused && combo.Parent == host, "Changing language rebuilt the focused control");
-                var general = Field<Button>(dialog, "_generalTabButton");
+                Assert(general.Parent!.Controls.Count == 3, "Expected Game Files, General and Info tabs");
                 Assert(general.Text == MainForm.T(dialog.SelectedLanguage, "General"), "General tab did not follow language changes");
                 var info = Field<Button>(dialog, "_infoTabButton");
                 Assert(info.Right <= info.Parent!.ClientSize.Width - info.Parent.Padding.Right, "Settings tabs are clipped");
-                general.PerformClick();
                 var folder = Field<CheckBox>(dialog, "_rememberGameFolder");
                 var account = Field<CheckBox>(dialog, "_rememberAccountCheckBox");
-                Assert(folder.Visible && account.Visible && folder.Parent == account.Parent && !reuse.Visible,
-                    "General should contain both startup preferences and no patching options");
+                Assert(folder.Visible && account.Visible && combo.Visible && folder.Parent == account.Parent &&
+                    combo.Parent == folder.Parent && combo.Top >= account.Bottom && !reuse.Visible,
+                    "General should show both startup preferences and language together");
                 folder.Checked = true;
                 Call(dialog, "ShowDownpatchPage");
                 Assert(!folder.Visible && !account.Visible && folder.Checked, "Game Files showed or reset startup preferences");
@@ -429,6 +461,8 @@ internal static class Checks
         Assert(!legacy.AutoCleanBackups && !clean.Checked, "Backup cleanup must be opt-in");
         clean.Checked = true;
         Assert(!prefs.AutoCleanBackups, "Cleanup was enabled before confirmation");
+        Field<CheckBox>(dialog, "_createBackupCheckBox").Checked = false;
+        Assert(!dialog.CreateBackup && prefs.CreateBackup, "Editing backups changed the profile before OK");
         var driveSearch = Field<CheckBox>(dialog, "_searchAllLocalDrives");
         Assert(driveSearch.Enabled && !driveSearch.Checked, "Drive search should be optional on a fresh profile");
         driveSearch.Checked = true;
@@ -443,7 +477,7 @@ internal static class Checks
         Assert(!remember.Checked && !new UserSettings().RememberGameFolder, "Remember game folder should default to off");
         remember.Checked = true;
         Field<CheckBox>(dialog, "_reuseGameFiles").Checked = false;
-        Call(dialog, "ShowLanguagePage");
+        Call(dialog, "ShowGeneralPage");
         Call(dialog, "ShowDownpatchPage");
         Assert(!driveSearch.Enabled && driveSearch.Checked, "Turning off reuse or switching tabs lost the drive-search preference");
         Assert(prefs.ReuseGameFiles, "Editing the dialog applied preferences before OK");
@@ -451,6 +485,7 @@ internal static class Checks
         var restored = UserSettingsStore.Load(path);
         Assert(restored.SearchAllLocalDrives, "Drive-search preference did not persist");
         using var reopened = new SettingsForm(restored);
+        Assert(!restored.CreateBackup && !reopened.CreateBackup, "Disabling backups was not saved");
         Assert(restored.AutoCleanBackups && reopened.AutoCleanBackups, "Backup cleanup preference did not persist");
         Field<CheckBox>(reopened, "_reuseGameFiles").Checked = true;
         Assert(reopened.ExcludedDrives.Contains(drive) && !DownloadedPayload.LocalDriveRoots(restored.ExcludedDrives).Contains(drive),
@@ -472,32 +507,7 @@ internal static class Checks
         Assert(!Field<Button>(form, "_selectGameFolderButton").Enabled, "Source picker stayed enabled with reuse disabled");
     }
 
-    private static void CheckUpdateDialog()
-    {
-        var release = new AppRelease("1.3.4.2", new Uri("https://example.invalid/update.zip"), "",
-            "### Список изменений\n* Путь **C:\\{игра}** сохранён.");
-        foreach (var result in new[] { DialogResult.Cancel, DialogResult.OK })
-        {
-            bool empty = result == DialogResult.Cancel;
-            using var prompt = new AppUpdateForm("ru", !empty, empty ? release with { Notes = "  " } : release,
-                MainForm.AppVersion) { Opacity = 0, ShowInTaskbar = false };
-            var button = (Button)(result == DialogResult.OK ? prompt.AcceptButton! : prompt.CancelButton!);
-            Assert(button.Text == (result == DialogResult.OK ? "Обновить сейчас" : "Позже"), "Wrong update action label");
-            prompt.Shown += (_, _) => prompt.BeginInvoke(new Action(button.PerformClick));
-            Assert(prompt.ShowDialog() == result, "Update prompt returned the wrong decision");
-            var notes = (RichTextBox)prompt.Controls.Find("releaseNotes", true).Single();
-            if (empty)
-                Assert(notes.Text.TrimEnd() == "У этой версии нет описания изменений.", "Missing empty release description");
-            else
-            {
-                Assert(notes.Text.StartsWith("Список изменений\n•\tПуть C:\\{игра} сохранён."), "Release notes lost text or markup escaped incorrectly");
-                notes.Select(0, 1);
-                Assert(notes.SelectionFont?.Bold == true, "Release heading lost its emphasis");
-            }
-        }
-    }
-
-    private sealed class PreviewReply(Func<HttpRequestMessage, HttpResponseMessage> reply) : HttpMessageHandler
+    private sealed class DepotReply(Func<HttpRequestMessage, HttpResponseMessage> reply) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
             => Task.FromResult(reply(request));
@@ -745,39 +755,6 @@ internal static class Checks
             "Cancelled disk reuse left a partial copy");
     }
 
-    private static void CheckUpdatePreviews()
-    {
-        const string project = "https://github.com/mrshadowq5/EternalDownpatcher/blob/main/assets/";
-        byte[] png = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "assets", "autoupdate.png"));
-        foreach (var (file, online, expectPicture) in new[]
-        {
-            ("autoupdate.png", false, true), ("future-preview.png", true, true), ("missing.png", false, false)
-        })
-        {
-            string notes = $"Before\n![Preview]({project}{file}?raw=true)\nAfter";
-            var release = new AppRelease("1.3.5", new Uri("https://example.invalid/update.zip"), "", notes);
-            Uri? requested = null;
-            using var form = new AppUpdateForm("en", true, release, MainForm.AppVersion, () => new HttpClient(
-                new PreviewReply(request =>
-                {
-                    requested = request.RequestUri;
-                    return online ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(png) }
-                        : new HttpResponseMessage(HttpStatusCode.NotFound);
-                }))) { Opacity = 0, ShowInTaskbar = false };
-            form.Show();
-            Application.DoEvents();
-            var reader = (RichTextBox)form.Controls.Find("releaseNotes", true).Single();
-            Assert(reader.ReadOnly, "Displaying an image made the release notes editable");
-            Assert(requested?.AbsoluteUri == $"https://raw.githubusercontent.com/mrshadowq5/EternalDownpatcher/main/assets/{file}",
-                "The preview request did not resolve to the GitHub image");
-            Assert(reader.Text.StartsWith("Before\n") && reader.Text.Contains("\nAfter") &&
-                !reader.Text.Contains("![") && !reader.Text.Contains("https://"), "Image markup leaked into the release notes");
-            int bottom = reader.GetPositionFromCharIndex(reader.Text.IndexOf("After", StringComparison.Ordinal)).Y;
-            Assert(expectPicture ? bottom > 150 && !reader.Text.Contains("Preview") : reader.Text.Contains("Preview") && bottom < 120,
-                $"Incorrect inline preview or fallback for {file}: next paragraph starts at {bottom}");
-        }
-    }
-
     private static void RejectCatalog(string scratch, string name, JsonNode catalog)
     {
         string folder = WriteCatalog(scratch, name, catalog);
@@ -805,26 +782,59 @@ internal static class Checks
     {
         using MainForm form = NewCheckForm();
         var start = Field<Button>(form, "_startButton");
-        var mode = Field<RadioButton>(form, "_patchExistingRadioButton");
+        var theme = Field<Button>(form, "_themeToggleButton");
+        var download = Field<RadioButton>(form, "_downloadAllFilesRadioButton");
         var tokenField = typeof(MainForm).GetField("_operationCancellation", Hidden)!;
-        foreach (bool patch in new[] { false, true })
+        (string RadioButton, string Action)[] modes =
+        [
+            ("_downloadAllFilesRadioButton", "Download"),
+            ("_patchExistingRadioButton", "Downpatch"),
+            ("_upgradeRadioButton", "Upgrade")
+        ];
+        foreach (bool dark in new[] { false, true })
         {
-            mode.Checked = patch;
-            using var cancellation = new CancellationTokenSource();
+            Call(form, "ApplyTheme", dark);
+            Color buttonBack = dark ? Color.FromArgb(28, 107, 189) : MainForm.GetThemePalette(dark).ButtonBack;
+            Color cancelBack = dark ? Color.FromArgb(167, 55, 66) : buttonBack;
+            foreach (var (radioButton, action) in modes)
+            {
+                Field<RadioButton>(form, radioButton).Checked = true;
+                bool canStart = start.Enabled;
+                Assert(start.Text == action && start.BackColor == buttonBack,
+                    $"{action} did not use the expected background in the {(dark ? "dark" : "light")} theme");
+                using var cancellation = new CancellationTokenSource();
+                tokenField.SetValue(form, cancellation);
+                Call(form, "SetRunningState", true);
+                Call(form, "ApplyLanguage");
+                Assert(start.Text == "Cancel" && start.Enabled && start.BackColor == cancelBack,
+                    $"Cancel had the wrong background during {action} in the {(dark ? "dark" : "light")} theme");
+                Call(form, "StartButton_Click", start, EventArgs.Empty);
+                Assert(cancellation.IsCancellationRequested && !start.Enabled, "Clicking Cancel did not request cancellation exactly once");
+                tokenField.SetValue(form, null);
+                Call(form, "SetRunningState", false);
+                Assert(start.Enabled == canStart && start.Text == action, "The start button did not return to its original state after cleanup");
+            }
+        }
+        download.Checked = true;
+        using (var cancellation = new CancellationTokenSource())
+        {
             tokenField.SetValue(form, cancellation);
             Call(form, "SetRunningState", true);
-            Call(form, "ApplyLanguage");
-            Assert(start.Text == "Cancel" && start.Enabled && start.BackColor.R > start.BackColor.B,
-                "Refreshing the window changed the red Cancel button during a download");
-            Call(form, "StartButton_Click", start, EventArgs.Empty);
-            Assert(cancellation.IsCancellationRequested && !start.Enabled, "Clicking Cancel did not request cancellation exactly once");
+            Assert(theme.Enabled, "An active download disabled the theme switch");
+            Click(theme);
+            WaitForUiTask(Task.Delay(450));
+            Assert(!Field<bool>(form, "_isDarkTheme") && start.Enabled && start.Text == "Cancel" && !cancellation.IsCancellationRequested,
+                "Switching the theme interrupted the download or did not finish");
             tokenField.SetValue(form, null);
             Call(form, "SetRunningState", false);
-            Assert(start.Enabled && start.Text == (patch ? "Downpatch" : "Download"), "The start button did not return to its original state after cleanup");
         }
         typeof(MainForm).GetField("_isRestoringBackup", Hidden)!.SetValue(form, true);
         Call(form, "SetRunningState", true);
         Assert(!start.Enabled, "The start button was enabled during a backup restore");
+        Assert(theme.Enabled, "Restoring a backup disabled the theme switch");
+        Click(theme);
+        WaitForUiTask(Task.Delay(450));
+        Assert(Field<bool>(form, "_isDarkTheme") && !start.Enabled, "Changing the theme enabled the start button during restore");
         typeof(MainForm).GetField("_isRestoringBackup", Hidden)!.SetValue(form, false);
         Call(form, "SetRunningState", false);
 
@@ -852,26 +862,27 @@ internal static class Checks
         Assert(title.Text == version, "The Spook caption was still showing on November 8");
         SetDate(2026, 12, 14);
         Assert(title.Text == version, "The winter caption appeared before December 15");
-        using var appearance = new SettingsForm(preferences, form);
-        Call(appearance, "ShowLanguagePage");
-        bool HasSnowOption() => appearance.Controls.Find("festiveSnow", true).Length == 1;
-        Assert(!HasSnowOption() && appearance.ShowSeasonalSnow, "Opening Appearance before the event exposed the snow option or lost the saved preference");
+        using var generalSettings = new SettingsForm(preferences, form);
+        Call(generalSettings, "ShowGeneralPage");
+        bool HasSnowOption() => generalSettings.Controls.Find("festiveSnow", true).Length == 1;
+        Assert(!HasSnowOption() && generalSettings.ShowSeasonalSnow, "Opening General before the event exposed the snow option or lost the saved preference");
         SetDate(2026, 12, 15);
         Assert(HasSnowOption(), "The snow option did not appear in the open dialog on December 15");
         Assert(title.Text == festiveTitle && preferences.ShowSeasonalSnow && Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
             "Expected the festive caption and snow to start on December 15");
         SetDate(2027, 1, 7);
         Assert(title.Text == festiveTitle, "The festive caption disappeared before January 7 was over");
-        var snow = (CheckBox)appearance.Controls.Find("festiveSnow", true).Single();
-        Assert(snow.Checked, "Appearance did not load the saved seasonal snow preference");
+        var snow = (CheckBox)generalSettings.Controls.Find("festiveSnow", true).Single();
+        Assert(snow.Parent == Field<Panel>(generalSettings, "_generalPage") && snow.Checked,
+            "General did not load the saved seasonal snow preference");
         Assert(snow.Text.Length == 0 && !string.IsNullOrWhiteSpace(snow.AccessibleName),
             "The snowflake checkbox needs an accessible name and an icon-only caption");
         snow.Checked = false;
-        Call(appearance, "ShowDownpatchPage");
-        Call(appearance, "ShowLanguagePage");
-        Assert(!appearance.ShowSeasonalSnow && preferences.ShowSeasonalSnow, "An unconfirmed festive edit was lost or applied early");
+        Call(generalSettings, "ShowDownpatchPage");
+        Call(generalSettings, "ShowGeneralPage");
+        Assert(!generalSettings.ShowSeasonalSnow && preferences.ShowSeasonalSnow, "An unconfirmed festive edit was lost or applied early");
         void Click(Button button) => typeof(Button).GetMethod("OnClick", Hidden)!.Invoke(button, [EventArgs.Empty]);
-        Call(form, "ApplySettings", appearance);
+        Call(form, "ApplySettings", generalSettings);
         Assert(!preferences.ShowSeasonalSnow && !Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
             "Applying Festive did not turn off the snow");
         var tree = Field<Button>(form, "_tree");
@@ -882,20 +893,20 @@ internal static class Checks
         for (int i = 0; i < 200; i++) Call(tree, "Advance", 0.016);
         Assert(Field<double>(tree, "_angle") == 0, "The tree didn't settle back upright");
         snow.Checked = true;
-        Call(form, "ApplySettings", appearance);
+        Call(form, "ApplySettings", generalSettings);
         Assert(preferences.ShowSeasonalSnow && Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
             "Applying Festive did not restore the snow");
         SetDate(2027, 1, 8);
-        Assert(!HasSnowOption() && appearance.ShowSeasonalSnow, "Ending the event did not hide the snow option and preserve its preference");
+        Assert(!HasSnowOption() && generalSettings.ShowSeasonalSnow, "Ending the event did not hide the snow option and preserve its preference");
         Assert(title.Text == version && !Field<System.Windows.Forms.Timer>(form, "_animationTimer").Enabled,
             "The caption or snow animation was still active on January 8");
         SetDate(2027, 10, 3);
-        Call(appearance, "ShowDownpatchPage");
-        Call(appearance, "ShowLanguagePage");
+        Call(generalSettings, "ShowDownpatchPage");
+        Call(generalSettings, "ShowGeneralPage");
         Assert(!HasSnowOption(), "The snow option appeared during the autumn event");
         Assert(title.Text == spookTitle, "The Spook caption was missing the following October");
         SetDate(2027, 12, 15);
-        Assert(HasSnowOption() && appearance.ShowSeasonalSnow, "The snow option did not return with its saved value next winter");
+        Assert(HasSnowOption() && generalSettings.ShowSeasonalSnow, "The snow option did not return with its saved value next winter");
         Assert(title.Text == festiveTitle, "The festive caption was missing the following December");
     }
 
@@ -992,6 +1003,10 @@ internal static class Checks
         upgrade.Checked = true;
         var prefs = Field<UserSettings>(form, "_userSettings");
         var modePanel = Field<Panel>(form, "_downloadModePanel");
+        var modes = modePanel.Controls.OfType<RadioButton>().OrderBy(button => button.Left).ToArray();
+        Assert(modes.Length == 3 && modes[0].Left == 0 && Math.Abs(modes[^1].Right - modePanel.ClientSize.Width) <= 1 &&
+            modes[0].Right < modes[1].Left && modes[1].Right < modes[2].Left, "Download modes overlap or leave unused space");
+        Assert(!form.Controls.OfType<CheckBox>().Any(), "Validation should be automatic in every download mode");
         foreach (var language in new[] { "ru", "es", "en" })
         {
             prefs.Language = language;
@@ -1137,6 +1152,8 @@ internal static class Checks
         Assert(signIn.ArgumentList.Contains("-manifest-only") && signIn.ArgumentList.Contains("-username") &&
             signIn.ArgumentList.Contains("-remember-password") && !signIn.ArgumentList.Contains("-password") &&
             signIn.WorkingDirectory == start.WorkingDirectory, "Early sign-in must use only metadata and the same account storage as downloading");
+        Assert(start.ArgumentList.Contains("-validate") && !signIn.ArgumentList.Contains("-validate"),
+            "DepotDownloader validation must follow the download request and skip manifest-only sign-in");
         start.ArgumentList.Clear();
         if (string.Equals(Path.GetFileNameWithoutExtension(start.FileName), "dotnet", StringComparison.OrdinalIgnoreCase))
             start.ArgumentList.Add(typeof(Checks).Assembly.Location);
@@ -1173,7 +1190,7 @@ internal static class Checks
         using (var writer = new StreamWriter(zip.CreateEntry("DepotDownloader.exe").Open())) writer.Write("test executable");
 
         bool missing = false;
-        using var client = new HttpClient(new PreviewReply(request =>
+        using var client = new HttpClient(new DepotReply(request =>
         {
             string url = request.RequestUri!.AbsoluteUri;
             string root = DepotDownloaderSetup.RepositoryUrl + "/releases/";
@@ -1222,6 +1239,13 @@ internal static class Checks
 
         using MainForm form = NewCheckForm();
         Field<IList>(form, "_versions").Clear();
+        Call(form, "ApplyVersionData", current);
+        var oldCatalog = baseline.DeepClone();
+        oldCatalog["versions"]!.AsArray().First(v => v!["name"]!.GetValue<string>() == "1.1")!.AsObject().Remove("detectionFiles");
+        string older = WriteCatalog(scratch, "without-fingerprint", oldCatalog);
+        Assert((bool)Call(form, "ApplyVersionData", older)!, "Could not load a legacy catalog");
+        var retained = Field<IList>(form, "_versions").Cast<object>().Single(v => Value<string>(v, "Name") == "1.1");
+        Assert(Value<Array>(retained, "DetectionFiles").Length == 1, "An older catalog erased the 1.1 fingerprint");
         Call(form, "ApplyVersionData", current);
         var combo = Field<ComboBox>(form, "_versionComboBox");
         Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
@@ -1281,7 +1305,7 @@ internal static class Checks
         current = DownloadCatalog(cache, data, extended.ToJsonString(), extra);
         Assert((bool)Call(form, "ApplyVersionData", current)!, "The app failed to load the new numbered version with its file list");
         Assert(combo.Items.Count == originalCount + 2, "The version list is missing one of the two new builds");
-        Assert(File.ReadAllText((string)Call(form, "FindRawFileListPath", "7.0")!) == extra["7.0.txt"], "The new version points to the wrong file list");
+        Assert(File.ReadAllText(Path.Combine(Field<string>(form, "_versionDataFolder"), "7.0.txt")) == extra["7.0.txt"], "The new version points to the wrong file list");
         combo.SelectedIndex = combo.Items.Count - 1;
         Assert(Value<string[]>(Call(form, "GetSelectedVersion")!, "ManifestIds").SequenceEqual(
             numeric["manifestIds"]!.AsArray().Select(x => x!.GetValue<string>())), "Selecting the numbered version returned the wrong manifests");

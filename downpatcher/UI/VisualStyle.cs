@@ -189,12 +189,6 @@ public sealed partial class MainForm
     protected override void OnPaintBackground(PaintEventArgs e) =>
         WindowGradient.Paint(e.Graphics, this, BackColor);
 
-    private static void PaintModeCheckBox(object? sender, PaintEventArgs e)
-    {
-        if (sender is CheckBox checkBox)
-            PaintCheckBox(checkBox, e.Graphics, drawFocus: false);
-    }
-
     private void PaintModeRadioButton(object? sender, PaintEventArgs e)
     {
         if (sender is not RadioButton radioButton)
@@ -415,7 +409,7 @@ public sealed partial class MainForm
                 tone = _isRunning && !_isRestoringBackup ? ButtonTone.Danger : ButtonTone.Primary;
             else if (action == _minimizeButton || action == _closeButton || action == _copyLogButton || action == _openOutputFolderButton || action == _selectDownpatchFolderButton)
                 tone = ButtonTone.Quiet;
-            action.SetTheme(palette, tone);
+            action.SetTheme(palette, tone, action == _startButton ? LightThemeMix : 0);
         }
         else if (control is Button button && IsToolbarIcon(button))
         {
@@ -439,15 +433,6 @@ public sealed partial class MainForm
             radioButton.ForeColor = palette.TextColor;
             radioButton.FlatStyle = FlatStyle.Flat;
             radioButton.FlatAppearance.CheckedBackColor = palette.AccentColor;
-        }
-        else if (control is CheckBox checkBox)
-        {
-            checkBox.BackColor = palette.FormBack;
-            checkBox.ForeColor = palette.TextColor;
-            checkBox.FlatStyle = FlatStyle.Flat;
-            checkBox.FlatAppearance.BorderColor = palette.InputBorder;
-            checkBox.FlatAppearance.CheckedBackColor = palette.AccentColor;
-            checkBox.FlatAppearance.MouseOverBackColor = palette.ButtonHover;
         }
         else if (control is Label label)
         {
@@ -1099,11 +1084,11 @@ internal sealed class ActionButton : Button
         DoubleBuffered = true;
     }
 
-    internal void SetTheme(MainForm.ThemePalette palette, ButtonTone tone = ButtonTone.Secondary)
+    internal void SetTheme(MainForm.ThemePalette palette, ButtonTone tone = ButtonTone.Secondary, double neutralMix = 0)
     {
         _tone = tone;
         Color blue = MainForm.LerpColor(palette.AccentColor, Color.FromArgb(51, 96, 168), 0.55);
-        BackColor = tone switch
+        Color fill = tone switch
         {
             ButtonTone.Primary => blue,
             ButtonTone.Danger => Color.FromArgb(167, 55, 66),
@@ -1111,7 +1096,9 @@ internal sealed class ActionButton : Button
             ButtonTone.Quiet => palette.FormBack,
             _ => palette.ButtonBack
         };
-        ForeColor = tone is ButtonTone.Primary or ButtonTone.Danger ? Color.White : palette.ButtonFore;
+        Color ink = tone is ButtonTone.Primary or ButtonTone.Danger ? Color.White : palette.ButtonFore;
+        BackColor = neutralMix == 0 ? fill : MainForm.LerpColor(fill, palette.ButtonBack, neutralMix);
+        ForeColor = neutralMix == 0 ? ink : MainForm.LerpColor(ink, palette.ButtonFore, neutralMix);
         FlatAppearance.BorderColor = tone switch
         {
             ButtonTone.Quiet => BackColor,

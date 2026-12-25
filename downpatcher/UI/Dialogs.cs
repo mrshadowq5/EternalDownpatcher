@@ -1,10 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.Net.Http;
 using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.RegularExpressions;
 
 namespace EternalDownpatcher.WinForms;
 
@@ -36,9 +33,10 @@ internal static class Dialogs
     }
 
     internal static DialogResult ShowProgress(IWin32Window? owner, string language, bool dark,
-        Func<IProgress<DepotSetupProgress>, CancellationToken, Task> operation, out Exception? error, bool appUpdate = false)
+        Func<IProgress<DepotSetupProgress>, CancellationToken, Task> operation, out Exception? error, bool appUpdate = false,
+        string? operationKey = null)
     {
-        using var dialog = new DepotDownloaderProgressForm(language, dark, operation, appUpdate);
+        using var dialog = new DepotDownloaderProgressForm(language, dark, operation, appUpdate, operationKey);
         var result = dialog.ShowDialog(owner);
         error = dialog.Error;
         return result;
@@ -144,13 +142,33 @@ public sealed partial class MainForm
     // Returns true when the user has opened an installation or cancelled the operation.
     private bool OfferExistingCopies(IEnumerable<LocalCopy> copies, DownpatchVersion target)
     {
-        var page = BuildExistingCopyPage(target.DisplayName,
-            copies.Where(c => c.Version?.ManifestIds.SequenceEqual(target.ManifestIds) == true).Select(c => c.Folder));
-        if (page is null) return false;
-        var chosen = TaskDialog.ShowDialog(this, page);
-        if (chosen.Tag is string path && Directory.Exists(path))
-            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true })?.Dispose();
-        return chosen.Tag is not true;
+        var candidates = copies.Where(c => c.Version?.ManifestIds.SequenceEqual(target.ManifestIds) == true)
+            .Select(c => c.Folder).ToList();
+        while (BuildExistingCopyPage(target.DisplayName, candidates) is { } page)
+        {
+            var chosen = TaskDialog.ShowDialog(this, page);
+            if (chosen.Tag is not string path) return chosen.Tag is not true;
+            // Only hash the copy the user wants to open. Never sign in or modify files here.
+            var result = Dialogs.ShowProgress(this, _userSettings.Language, _isDarkTheme,
+                (progress, token) => Task.Run(async () =>
+                {
+                    var cache = new SteamManifestCache(SteamManifestCache.DefaultRoot,
+                        SteamManifestCache.FindExistingFolders(path, path), null);
+                    await GameDownloadOperation.VerifyExistingCopyAsync(path, target.ManifestIds, cache, token,
+                        (index, total, _) => progress.Report(new("CheckingCopy", (index - 1) * 100 / total)));
+                }, token), out var error, operationKey: "CheckingCopy");
+            if (result == DialogResult.Cancel) return true;
+            if (result == DialogResult.OK)
+            {
+                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true })?.Dispose();
+                return true;
+            }
+            WriteLog($"Could not verify {path}: {error?.Message}");
+            Dialogs.ShowError(this, L("CopyVerificationFailed") + Environment.NewLine + error?.Message);
+            candidates.Remove(path);
+            if (candidates.Count == 0) return true;
+        }
+        return false;
     }
 
     private TaskDialogPage? BuildExistingCopyPage(string version, IEnumerable<string> folders)
@@ -485,14 +503,13 @@ public sealed class SettingsForm : Form
         }
     }
 
-    private readonly SettingsPage _gamePage = new(), _generalPage = new(), _appearancePage = new(), _infoPage = new();
+    private readonly SettingsPage _gamePage = new(), _generalPage = new(), _infoPage = new();
     private readonly Label _versionLabel = new();
     private readonly Dictionary<Control, string> _localized = new();
     private readonly Control[] _pageInputs;
     private readonly MainForm? _seasonOwner;
     private readonly CheckBox _rememberAccountCheckBox = new();
     private readonly ActionButton _generalTabButton = new();
-    private readonly ActionButton _languageTabButton = new();
     private readonly ActionButton _downpatchTabButton = new();
     private readonly ActionButton _infoTabButton = new();
     private readonly VersionComboBox _languageComboBox = new();
@@ -521,7 +538,7 @@ public sealed class SettingsForm : Form
     private Color _link;
 
     public string SelectedLanguage { get; private set; }
-    public bool CreateBackup { get; private set; }
+    public bool CreateBackup => _createBackupCheckBox.Checked;
 
     public bool RememberSteamAccount => _rememberAccountCheckBox.Checked;
 
@@ -545,7 +562,7 @@ public sealed class SettingsForm : Form
                 _rememberAccountCheckBox.Checked = MessageBox.Show(this, T("RememberAccountOnWarning"), T("RememberAccount"),
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK;
         };
-        CreateBackup = settings.CreateBackup;
+        _createBackupCheckBox.Checked = settings.CreateBackup;
         _autoCleanBackups.Checked = settings.AutoCleanBackups;
         _reuseGameFiles.Checked = settings.ReuseGameFiles;
         _rememberGameFolder.Checked = settings.RememberGameFolder;
@@ -586,7 +603,6 @@ public sealed class SettingsForm : Form
         _motionTimer.Tick += AdvanceMotion;
         BuildGamePage();
         BuildGeneralPage();
-        BuildAppearancePage();
         ApplyLanguage();
         ShowDownpatchPage();
 
@@ -636,27 +652,25 @@ public sealed class SettingsForm : Form
         BackColor = _palette.FormBack;
         ForeColor = _text;
 
-        FlowLayoutPanel topPanel = new()
+        TableLayoutPanel topPanel = new()
         {
             Dock = DockStyle.Top,
             Height = 38,
             BackColor = Color.Transparent,
-            WrapContents = false,
-            Padding = new Padding(12, 6, 12, 0)
+            ColumnCount = 3,
+            RowCount = 1,
+            Padding = new Padding(12, 6, 12, 7)
         };
 
-        _generalTabButton.Click += (_, _) => SelectPage("general", _generalPage);
-        _languageTabButton.Click += (_, _) => ShowLanguagePage();
+        _generalTabButton.Click += (_, _) => ShowGeneralPage();
         _downpatchTabButton.Click += (_, _) => ShowDownpatchPage();
         _infoTabButton.Click += (_, _) => ShowInfoPage();
 
-        foreach (var tab in new[] { _downpatchTabButton, _generalTabButton, _languageTabButton, _infoTabButton })
+        foreach (var tab in new[] { _downpatchTabButton, _generalTabButton, _infoTabButton })
         {
-            tab.AutoSize = true;
-            tab.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            tab.MinimumSize = new Size(0, 25);
-            tab.Margin = new Padding(0, 0, 3, 0);
-            tab.Padding = new Padding(7, 0, 7, 0);
+            topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / topPanel.ColumnCount));
+            tab.Dock = DockStyle.Fill;
+            tab.Margin = new Padding(2, 0, 2, 0);
             StyleButton(tab, false);
             topPanel.Controls.Add(tab);
         }
@@ -672,9 +686,6 @@ public sealed class SettingsForm : Form
             option.Paint += (_, e) => MainForm.PaintCheckBox(option, e.Graphics, drawFocus: ShowFocusCues);
         }
         _festiveSnow.Paint += PaintFestiveSnowflake;
-        // Load the saved choice before listening for edits
-        _createBackupCheckBox.Checked = CreateBackup;
-        _createBackupCheckBox.CheckedChanged += (_, _) => CreateBackup = _createBackupCheckBox.Checked;
 
         Panel bottomPanel = new()
         {
@@ -716,7 +727,7 @@ public sealed class SettingsForm : Form
         _contentPanel.AutoScroll = true;
         _contentPanel.BackColor = Color.Transparent;
         _contentPanel.Padding = new Padding(16, 12, 16, 8);
-        _contentPanel.Controls.AddRange([_gamePage, _generalPage, _appearancePage, _infoPage]);
+        _contentPanel.Controls.AddRange([_gamePage, _generalPage, _infoPage]);
 
         Controls.Add(_contentPanel);
         Controls.Add(bottomPanel);
@@ -755,11 +766,9 @@ public sealed class SettingsForm : Form
             _contentPanel.AutoScrollPosition = Point.Empty;
             _gamePage.Visible = page == _gamePage;
             _generalPage.Visible = page == _generalPage;
-            _appearancePage.Visible = page == _appearancePage;
             _infoPage.Visible = page == _infoPage;
             StyleButton(_downpatchTabButton, page == _gamePage);
             StyleButton(_generalTabButton, page == _generalPage);
-            StyleButton(_languageTabButton, page == _appearancePage);
             StyleButton(_infoTabButton, page == _infoPage);
         }
         finally { _contentPanel.ResumeLayout(true); }
@@ -773,7 +782,7 @@ public sealed class SettingsForm : Form
     }
 
     private void ShowDownpatchPage() => SelectPage("downpatch", _gamePage);
-    private void ShowLanguagePage() => SelectPage("language", _appearancePage);
+    private void ShowGeneralPage() => SelectPage("general", _generalPage);
     private void ShowInfoPage()
     {
         if (_infoPage.Controls.Count == 0)
@@ -790,11 +799,8 @@ public sealed class SettingsForm : Form
         _localized.Add(_rememberAccountCheckBox, "RememberAccount");
         _generalPage.AddRow(LocalizedLabel("OnStartup", heading: true), gap: 4);
         _generalPage.AddRow(_rememberGameFolder);
-        _generalPage.AddRow(_rememberAccountCheckBox);
-    }
+        _generalPage.AddRow(_rememberAccountCheckBox, gap: 14);
 
-    private void BuildAppearancePage()
-    {
         _languageComboBox.Width = LogicalToDeviceUnits(175);
         _languageComboBox.Anchor = AnchorStyles.Left;
         _languageComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -820,16 +826,16 @@ public sealed class SettingsForm : Form
             _languageComboBox.SelectedIndexChanged += LanguageComboBox_SelectedIndexChanged;
         }
 
-        _appearancePage.AddRow(LocalizedLabel("ApplicationLanguage", heading: true), gap: 5);
-        _appearancePage.AddRow(_languageComboBox, gap: 8);
+        _generalPage.AddRow(LocalizedLabel("ApplicationLanguage", heading: true), gap: 5);
+        _generalPage.AddRow(_languageComboBox, gap: 8);
         UpdateSnowOption();
     }
 
     private void UpdateSnowOption()
     {
         bool inSeason = _seasonOwner?.IsFestive ?? MainForm.IsFestiveDate(DateTime.Today);
-        if (!inSeason) _appearancePage.Controls.Remove(_festiveSnow);
-        else if (_festiveSnow.Parent is null) _appearancePage.AddRow(_festiveSnow);
+        if (!inSeason) _generalPage.Controls.Remove(_festiveSnow);
+        else if (_festiveSnow.Parent is null) _generalPage.AddRow(_festiveSnow);
     }
 
     private void PaintFestiveSnowflake(object? sender, PaintEventArgs e)
@@ -955,7 +961,6 @@ public sealed class SettingsForm : Form
         _captionClose.AccessibleName = SelectedLanguage switch { "ru" => "Закрыть", "es" => "Cerrar", _ => "Close" };
         Invalidate();
         _generalTabButton.Text = T("General");
-        _languageTabButton.Text = T("Appearance");
         _downpatchTabButton.Text = T("GameFiles");
         _infoTabButton.Text = T("Info");
         _okButton.Text = "OK";
@@ -1138,10 +1143,10 @@ internal sealed class DepotDownloaderProgressForm : Form
     internal Exception? Error { get; private set; }
 
     internal DepotDownloaderProgressForm(string language, bool dark,
-        Func<IProgress<DepotSetupProgress>, CancellationToken, Task> operation, bool appUpdate = false)
+        Func<IProgress<DepotSetupProgress>, CancellationToken, Task> operation, bool appUpdate = false, string? operationKey = null)
     {
         string T(string key) => MainForm.T(language, key);
-        Text = T(appUpdate ? "AppUpdateTitle" : "DepotSetupTitle");
+        Text = T(operationKey ?? (appUpdate ? "AppUpdateTitle" : "DepotSetupTitle"));
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -1151,7 +1156,7 @@ internal sealed class DepotDownloaderProgressForm : Form
         var palette = MainForm.GetThemePalette(dark);
         BackColor = dark ? Color.FromArgb(31, 34, 40) : palette.FormBack;
         ForeColor = dark ? Color.WhiteSmoke : palette.TextColor;
-        Label status = new() { Text = T(appUpdate ? "AppUpdateDownload" : "DepotDownloading"), ForeColor = ForeColor };
+        Label status = new() { Text = T(operationKey ?? (appUpdate ? "AppUpdateDownload" : "DepotDownloading")), ForeColor = ForeColor };
         status.SetBounds(16, 16, 428, 35);
         ProgressBar bar = new() { Style = ProgressBarStyle.Marquee };
         bar.SetBounds(16, 57, 428, 20);
@@ -1181,7 +1186,7 @@ internal sealed class DepotDownloaderProgressForm : Form
             {
                 await operation(progress, _cancellation.Token);
                 // App updates are only staged here. Cancel can still prevent the installer from starting.
-                result = appUpdate && _cancellation.IsCancellationRequested ? DialogResult.Cancel : DialogResult.OK;
+                result = (appUpdate || operationKey != null) && _cancellation.IsCancellationRequested ? DialogResult.Cancel : DialogResult.OK;
             }
             catch (OperationCanceledException) when (_cancellation.IsCancellationRequested) { result = DialogResult.Cancel; }
             catch (Exception error) { Error = error; result = DialogResult.Abort; }
@@ -1267,390 +1272,6 @@ internal sealed class DepotDownloaderUpdateForm : Form
         CancelButton = ignore;
         Controls.AddRange([title, details, notes, action, link, ok, ignore]);
         Shown += (_, _) => { notes.Select(0, 0); ActiveControl = ignore; };
-    }
-}
-
-#endregion
-
-#region Application update
-
-internal sealed class AppUpdateForm : Form
-{
-    private readonly Font _body = new("Segoe UI", 10F);
-    private readonly Font _heading = new("Segoe UI", 15F, FontStyle.Italic);
-    private readonly Font _section = new("Segoe UI", 10F, FontStyle.Bold);
-    private readonly Icon _appIcon;
-    private readonly CancellationTokenSource _previewLifetime = new();
-
-    internal AppUpdateForm(string language, bool dark, AppRelease release, string installed,
-        Func<HttpClient>? createPreviewClient = null)
-    {
-        string T(string key) => MainForm.T(language, key);
-        var palette = MainForm.GetThemePalette(dark);
-        Text = T("AppUpdateTitle");
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        Font = _body;
-        ForeColor = palette.TextColor;
-        BackColor = palette.FormBack;
-        StartPosition = FormStartPosition.CenterParent;
-        ShowInTaskbar = MinimizeBox = false;
-        MaximizeBox = true;
-        using var resource = typeof(AppUpdateForm).Assembly.GetManifestResourceStream("EternalDownpatcher.ico")!;
-        using var icon = new Icon(resource);
-        Icon = _appIcon = (Icon)icon.Clone();
-        string notes = release.Notes.Trim();
-        string[] images = notes.ReplaceLineEndings("\n").Split('\n').Select(line => ImageLine.Match(line))
-            .Where(match => match.Success).Select(match => match.Groups["url"].Value).Distinct().ToArray();
-        MinimumSize = SizeFromClientSize(new Size(480, 300));
-        ClientSize = new Size(880, 620);
-
-        var layout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(22, 16, 22, 0),
-            ColumnCount = 1,
-            RowCount = 5
-        };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        Controls.Add(layout);
-
-        layout.Controls.Add(new Label
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            UseMnemonic = false,
-            Margin = Padding.Empty,
-            Text = string.Format(T("AppUpdateAvailable"), release.Version),
-            Font = _heading
-        }, 0, 0);
-        layout.Controls.Add(new Label
-        {
-            AutoSize = true,
-            UseMnemonic = false,
-            Margin = new Padding(0, 2, 0, 14),
-            Text = string.Format(T("AppUpdateInstalled"), installed),
-            ForeColor = palette.MutedTextColor
-        }, 0, 1);
-
-        string changes = T("AppUpdateChanges");
-        layout.Controls.Add(new Label
-        {
-            AutoSize = true,
-            Text = changes,
-            Font = _section,
-            Margin = new Padding(0, 0, 0, 6)
-        }, 0, 2);
-        var paper = palette.InputBack;
-        var notesPanel = new Panel
-        {
-            Dock = DockStyle.Fill,
-            Margin = Padding.Empty,
-            Padding = new Padding(14, 10, 10, 10),
-            BorderStyle = BorderStyle.FixedSingle,
-            BackColor = paper
-        };
-        var reader = new RichTextBox
-        {
-            Dock = DockStyle.Fill,
-            BorderStyle = BorderStyle.None,
-            ReadOnly = true,
-            DetectUrls = false,
-            BackColor = paper,
-            ForeColor = palette.InputFore,
-            ScrollBars = RichTextBoxScrollBars.Vertical,
-            AccessibleName = changes,
-            Name = "releaseNotes"
-        };
-        notesPanel.Controls.Add(reader);
-        layout.Controls.Add(notesPanel, 0, 3);
-        reader.Rtf = FormatNotes(notes.Length == 0 ? T("AppUpdateNoNotes") : notes,
-            notes.Length == 0 ? palette.MutedTextColor : palette.InputFore);
-        if (images.Length > 0)
-        {
-            // Load pictures after the native RichEdit window has been created.
-            Shown += async (_, _) => await ShowPreviewsAsync(reader, notes, palette.InputFore, images, release,
-                createPreviewClient ?? DepotDownloaderSetup.CreateClient);
-        }
-
-        var footer = new TableLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            Margin = Padding.Empty,
-            Padding = new Padding(0, 12, 0, 14),
-            ColumnCount = 3,
-            RowCount = 1
-        };
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        footer.Controls.Add(new Label
-        {
-            AutoSize = true,
-            Anchor = AnchorStyles.Left | AnchorStyles.Right,
-            ForeColor = palette.MutedTextColor,
-            Text = T("AppUpdateRestart"),
-            Margin = new Padding(0, 0, 8, 0)
-        }, 0, 0);
-        Button AddButton(string key, DialogResult result, int column)
-        {
-            var button = new ActionButton
-            {
-                Text = T(key),
-                DialogResult = result,
-                AutoSize = true,
-                Anchor = AnchorStyles.Right,
-                MinimumSize = new Size(88, 34),
-                Margin = new Padding(8, 0, 0, 0),
-                Padding = new Padding(10, 0, 10, 0)
-            };
-            button.SetTheme(palette, result == DialogResult.OK ? ButtonTone.Primary : ButtonTone.Secondary);
-            if (result == DialogResult.OK) button.Font = _section;
-            footer.Controls.Add(button, column, 0);
-            return button;
-        }
-        var later = AddButton("AppUpdateLater", DialogResult.Cancel, 1);
-        var update = AddButton("AppUpdateNow", DialogResult.OK, 2);
-        layout.Controls.Add(footer, 0, 4);
-        AcceptButton = update;
-        CancelButton = later;
-        Shown += (_, _) => later.Focus();
-    }
-
-    protected override void OnLoad(EventArgs e)
-    {
-        var screen = Screen.FromControl(Owner ?? this);
-        var area = screen.WorkingArea;
-        int gap = LogicalToDeviceUnits(8);
-        area.Inflate(-gap, -gap);
-        MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
-        var anchor = Owner?.Bounds ?? area;
-        Bounds = FitToWorkArea(Size, anchor, area);
-        base.OnLoad(e);
-    }
-
-    private static Rectangle FitToWorkArea(Size desired, Rectangle anchor, Rectangle area)
-    {
-        int width = Math.Min(desired.Width, area.Width);
-        int height = Math.Min(desired.Height, area.Height);
-        int x = Math.Clamp(anchor.Left + (anchor.Width - width) / 2, area.Left, area.Right - width);
-        int y = Math.Clamp(anchor.Top + (anchor.Height - height) / 2, area.Top, area.Bottom - height);
-        return new Rectangle(x, y, width, height);
-    }
-
-    // Only these Markdown constructs receive formatting. All release text is escaped as RTF text.
-    private static readonly Regex InlineStyle = new(@"\*\*(?<bold>[^*\n]+)\*\*|`(?<code>[^`\n]+)`", RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
-
-    private static readonly Regex ImageLine = new(@"^\s*!\[(?<alt>[^\]\r\n]*)\]\((?<url>\S+)\)\s*$",
-        RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
-
-    private sealed record PreviewPicture(int Width, int Height, string Png);
-
-    private static string FormatNotes(string notes, Color color, Dictionary<string, PreviewPicture>? pictures = null, int pictureWidth = 0)
-    {
-        var rtf = new StringBuilder(@"{\rtf1\ansi\deff0\uc1{\fonttbl{\f0 Segoe UI;}{\f1 Consolas;}}");
-        rtf.Append($@"{{\colortbl;\red{color.R}\green{color.G}\blue{color.B};}}\f0\cf1\fs20 ");
-        foreach (string original in notes.ReplaceLineEndings("\n").Split('\n'))
-        {
-            string line = original;
-            string trimmed = line.TrimStart();
-            Match image = ImageLine.Match(line);
-            if (image.Success)
-            {
-                rtf.Append(@"\pard\qc\sa75 ");
-                if (pictures is not null && pictures.TryGetValue(image.Groups["url"].Value, out var picture))
-                {
-                    int width = Math.Min(picture.Width, pictureWidth);
-                    int height = Math.Max(1, (int)Math.Round((double)width * picture.Height / picture.Width));
-                    rtf.Append($@"{{\pict\pngblip\picw{picture.Width}\pich{picture.Height}\picwgoal{width * 15}\pichgoal{height * 15} ");
-                    rtf.Append(picture.Png).Append('}');
-                }
-                else
-                    EscapeText(rtf, image.Groups["alt"].Value);
-                rtf.Append(@"\par ");
-                continue;
-            }
-            int hashes = trimmed.Length - trimmed.TrimStart('#').Length;
-            bool heading = hashes is >= 1 and <= 6 && trimmed.Length > hashes && trimmed[hashes] == ' ';
-            bool bullet = trimmed.StartsWith("- ") || trimmed.StartsWith("* ") || trimmed.StartsWith("+ ");
-            rtf.Append(@"\pard\sa45 ");
-            if (heading) { rtf.Append(@"{\b "); line = trimmed[(hashes + 1)..]; }
-            if (bullet) { rtf.Append(@"\li270\fi-270\tx270 \u8226?\tab "); line = trimmed[2..]; }
-            int offset = 0;
-            foreach (Match match in InlineStyle.Matches(line))
-            {
-                EscapeText(rtf, line.AsSpan(offset, match.Index - offset));
-                var bold = match.Groups["bold"];
-                rtf.Append(bold.Success ? @"{\b " : @"{\f1 ");
-                EscapeText(rtf, (bold.Success ? bold : match.Groups["code"]).ValueSpan);
-                rtf.Append('}');
-                offset = match.Index + match.Length;
-            }
-            EscapeText(rtf, line.AsSpan(offset));
-            if (heading) rtf.Append('}');
-            rtf.Append(@"\par ");
-        }
-        return rtf.Append('}').ToString();
-    }
-
-    private const string RawRepo = "https://raw.githubusercontent.com/mrshadowq5/EternalDownpatcher/";
-    private const int MaxPreviewBytes = 4 * 1024 * 1024;
-
-    private async Task ShowPreviewsAsync(RichTextBox reader, string notes, Color color, string[] images,
-        AppRelease release, Func<HttpClient> createClient)
-    {
-        var pictures = new Dictionary<string, PreviewPicture>();
-        var panel = reader.Parent!;
-        int lastPictureWidth = 0;
-        void RefreshPictures(bool contentChanged)
-        {
-            if (pictures.Count == 0 || reader.IsDisposed || !reader.IsHandleCreated) return;
-            // RTF uses twips; reserve space for the scrollbar before converting to logical pixels.
-            int available = Math.Max(1, (int)(panel.DisplayRectangle.Width * 96d / reader.DeviceDpi) - 24);
-            int width = Math.Min(available, pictures.Values.Max(picture => picture.Width));
-            if (!contentChanged && width == lastPictureWidth) return;
-            lastPictureWidth = width;
-            DisplayPictures(reader, notes, color, pictures, width);
-        }
-        bool dragging = false;
-        ResizeBegin += (_, _) => dragging = true;
-        ResizeEnd += (_, _) => { dragging = false; RefreshPictures(false); };
-        panel.SizeChanged += (_, _) => { if (!dragging) RefreshPictures(false); };
-        var pending = new List<(string Source, Uri Url)>();
-        CancellationToken token = _previewLifetime.Token;
-        foreach (string source in images)
-        {
-            Uri? url = PreviewUrl(source, release);
-            if (url is null) continue;
-            // The release ZIP already includes the project's screenshots, also available offline.
-            if (url.AbsoluteUri.StartsWith(RawRepo, StringComparison.OrdinalIgnoreCase) &&
-                url.AbsolutePath.Split('/') is ["", _, _, var revision, "assets", var file] &&
-                (revision == "main" || revision == release.Version || revision == "v" + release.Version) &&
-                Regex.IsMatch(file, @"\A[\w-][\w.-]*\.(png|jpe?g)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-            {
-                string path = Path.Combine(AppContext.BaseDirectory, "assets", file);
-                try
-                {
-                    using var local = File.OpenRead(path);
-                    if (local.Length <= MaxPreviewBytes) pictures[source] = ReadPicture(local);
-                }
-                catch (Exception ex) when (PreviewUnavailable(ex)) { }
-            }
-            pending.Add((source, url));
-        }
-        RefreshPictures(true);
-        if (pending.Count == 0) return;
-        using var client = createClient();
-        foreach (var (source, url) in pending)
-        {
-            if (token.IsCancellationRequested) return;
-            try
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                response.EnsureSuccessStatusCode();
-                using var buffer = new MemoryStream();
-                await DepotDownloaderSetup.CopyResponseAsync(response, buffer, MaxPreviewBytes, null, timeout.Token);
-                if (token.IsCancellationRequested) return;
-                buffer.Position = 0;
-                PreviewPicture picture = ReadPicture(buffer);
-                if (pictures.TryGetValue(source, out var previous) && previous == picture) continue;
-                pictures[source] = picture;
-                RefreshPictures(true);
-            }
-            catch (Exception ex) when (PreviewUnavailable(ex)) { }
-        }
-    }
-
-    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
-    private static extern nint SendScrollMessage(nint handle, int message, nint wParam, ref Point point);
-
-    private static void DisplayPictures(RichTextBox reader, string notes, Color color, Dictionary<string, PreviewPicture> pictures, int width)
-    {
-        const int GetScrollPosition = 0x0400 + 221, SetScrollPosition = 0x0400 + 222;
-        var scroll = Point.Empty;
-        SendScrollMessage(reader.Handle, GetScrollPosition, 0, ref scroll);
-        int start = reader.SelectionStart, length = reader.SelectionLength;
-        // Native RichEdit drops picture objects when streaming RTF into a read-only control.
-        reader.ReadOnly = false;
-        try { reader.Rtf = FormatNotes(notes, color, pictures, width); }
-        finally { reader.ReadOnly = true; }
-        start = Math.Min(start, reader.TextLength);
-        reader.Select(start, Math.Min(length, reader.TextLength - start));
-        SendScrollMessage(reader.Handle, SetScrollPosition, 0, ref scroll);
-    }
-
-    private static Uri? PreviewUrl(string source, AppRelease release)
-    {
-        if (source.StartsWith("assets/", StringComparison.Ordinal))
-        {
-            string tag = release.Download.AbsolutePath.Split('/') is [.., "download", var releaseTag, _]
-                ? releaseTag : Uri.EscapeDataString(release.Version);
-            source = RawRepo + tag + "/" + source;
-        }
-        if (!Uri.TryCreate(source, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps) return null;
-        if (uri.Host == "github.com" && uri.AbsolutePath.TrimStart('/').Split('/', 4) is [var owner, var repo, "blob", var path])
-            return new Uri($"https://raw.githubusercontent.com/{owner}/{repo}/{path}");
-        return uri;
-    }
-
-    private static bool PreviewUnavailable(Exception ex) => ex is IOException or InvalidDataException or HttpRequestException or
-        OperationCanceledException or UnauthorizedAccessException or ArgumentException or ExternalException or OutOfMemoryException;
-
-    private static PreviewPicture ReadPicture(Stream data)
-    {
-        using var image = Image.FromStream(data);
-        if ((long)image.Width * image.Height > 24_000_000) throw new InvalidDataException("Preview is too large.");
-        double scale = Math.Min(1, Math.Min(1024d / image.Width, 580d / image.Height));
-        int width = Math.Max(1, (int)Math.Round(image.Width * scale));
-        int height = Math.Max(1, (int)Math.Round(image.Height * scale));
-        using var thumbnail = new Bitmap(width, height);
-        using (var graphics = Graphics.FromImage(thumbnail))
-        {
-            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            graphics.DrawImage(image, new Rectangle(0, 0, width, height));
-        }
-        using var png = new MemoryStream();
-        thumbnail.Save(png, ImageFormat.Png);
-        return new PreviewPicture(width, height, Convert.ToHexString(png.ToArray()));
-    }
-
-    private static void EscapeText(StringBuilder rtf, ReadOnlySpan<char> value)
-    {
-        foreach (char c in value)
-        {
-            if (c == '\t') rtf.Append(@"\tab ");
-            else if (c > 126) rtf.Append(@"\u").Append((short)c).Append('?');
-            else if (c >= ' ')
-            {
-                if (c is '\\' or '{' or '}') rtf.Append('\\');
-                rtf.Append(c);
-            }
-        }
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing && !IsDisposed)
-        {
-            _previewLifetime.Cancel();
-            _previewLifetime.Dispose();
-        }
-        base.Dispose(disposing);
-        if (disposing)
-        {
-            _appIcon?.Dispose();
-            _body.Dispose();
-            _heading.Dispose();
-            _section.Dispose();
-        }
     }
 }
 

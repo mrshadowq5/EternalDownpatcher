@@ -70,27 +70,24 @@ public sealed partial class MainForm : Form
         _startButton.Text = "Downpatch";
         _startButton.Font = new Font(Font, FontStyle.Bold);
         _startButton.Click += StartButton_Click;
-        _downloadModePanel.SetBounds(132, 216, 428, 34);
-        _downloadAllFilesRadioButton.SetBounds(0, 0, 158, 34);
-        _patchExistingRadioButton.SetBounds(164, 0, 137, 34);
-        _upgradeRadioButton.SetBounds(307, 0, 121, 34);
-        foreach (RadioButton mode in new[] { _downloadAllFilesRadioButton, _patchExistingRadioButton, _upgradeRadioButton })
+        _downloadModePanel.SetBounds(132, 216, 576, 34);
+        RadioButton[] modes = [_downloadAllFilesRadioButton, _patchExistingRadioButton, _upgradeRadioButton];
+        const int gap = 6;
+        int modeWidth = (_downloadModePanel.Width - gap * (modes.Length - 1)) / modes.Length;
+        for (int i = 0; i < modes.Length; i++)
         {
+            RadioButton mode = modes[i];
+            mode.SetBounds(i * (modeWidth + gap), 0, modeWidth, _downloadModePanel.Height);
             mode.Font = _startButton.Font;
             mode.Cursor = Cursors.Hand;
             mode.CheckedChanged += DownloadMode_CheckedChanged;
             mode.Paint += PaintModeRadioButton;
             _downloadModePanel.Controls.Add(mode);
         }
-        _validateFilesCheckBox.SetBounds(570, 221, 138, 24);
         var modeStatusFont = new Font(Font.FontFamily, 8.25F);
         _downloadAllFilesRadioButton.CheckedChanged += (_, _) =>
             _gameFolderStatusLabel.Font = _downloadAllFilesRadioButton.Checked ? modeStatusFont : Font;
         _gameFolderStatusLabel.Disposed += (_, _) => modeStatusFont.Dispose();
-        _validateFilesCheckBox.Text = "Validate files";
-        _validateFilesCheckBox.Font = Font;
-        _validateFilesCheckBox.Cursor = Cursors.Hand;
-        _validateFilesCheckBox.Checked = true;
         _consoleLabel.Text = "Output Log";
         _consoleLabel.Font = new Font(Font, FontStyle.Bold);
         _consoleLabel.SetBounds(12, 261, 120, 20);
@@ -122,14 +119,13 @@ public sealed partial class MainForm : Form
             new InputFrame(_steamUsernameTextBox, _loginLabel),
             new InputFrame(_steamPasswordTextBox, _passwordLabel),
             _requiredFieldsLabel, _folderLabel, new InputFrame(_downpatchFolderTextBox, _folderLabel),
-            _selectDownpatchFolderButton, _startButton, _downloadModePanel, _validateFilesCheckBox,
+            _selectDownpatchFolderButton, _startButton, _downloadModePanel,
             _consoleLabel, _copyLogButton, _consoleBox, _restoreProgressBar,
             _restoreBackupButton, _openOutputFolderButton
         ]);
 
         foreach (var button in Controls.OfType<Button>().Where(IsToolbarIcon))
             button.Paint += PaintToolbarIcon;
-        _validateFilesCheckBox.Paint += PaintModeCheckBox;
         if (UsesThemedCaption)
         {
             foreach (Control control in Controls) control.Top += CaptionHeight;
@@ -233,7 +229,6 @@ public sealed partial class MainForm : Form
         _upgradeRadioButton.Text = T(language, "Upgrade");
         _titleLabel.Text = _downloadAllFilesRadioButton.Checked ? _downloadAllFilesRadioButton.Text
             : _upgradeRadioButton.Checked ? _upgradeRadioButton.Text : _patchExistingRadioButton.Text;
-        _validateFilesCheckBox.Text = T(language, "ValidateFiles");
         _consoleLabel.Text = T(language, "OutputLog");
         _copyLogButton.AccessibleName = T(language, "CopyLog");
         _versionToolTip.SetToolTip(_copyLogButton, _copyLogButton.AccessibleName);

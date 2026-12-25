@@ -29,12 +29,12 @@ public sealed partial class MainForm : Form
         return DepotDownloaderSetup.FindInstalled(GetAppWorkingFolder(), AppContext.BaseDirectory);
     }
 
-    private async Task RunDepotDownloaderAsync(string depotDownloaderPath, IReadOnlyList<int> depotIds, IReadOnlyList<string> manifestIds, string? fileListPath, bool useFileList, bool validateFiles, string username, string password, bool rememberPassword, string outputFolder, CancellationToken cancellationToken, bool manifestOnly = false)
+    private async Task RunDepotDownloaderAsync(string depotDownloaderPath, IReadOnlyList<int> depotIds, IReadOnlyList<string> manifestIds, string? fileListPath, bool validateFiles, string username, string password, bool rememberPassword, string outputFolder, CancellationToken cancellationToken, bool manifestOnly = false)
     {
-        if (useFileList && string.IsNullOrWhiteSpace(fileListPath))
+        if (fileListPath is not null && string.IsNullOrWhiteSpace(fileListPath))
             throw new InvalidOperationException("Filelist path is empty.");
         ProcessStartInfo startInfo = DepotDownloadCommand.Create(depotDownloaderPath, depotIds,
-            manifestIds, useFileList ? fileListPath : null, validateFiles, username, rememberPassword, outputFolder, manifestOnly);
+            manifestIds, fileListPath, validateFiles, username, rememberPassword, outputFolder, manifestOnly);
         int exitCode = await DepotDownloaderRunner.RunAsync(startInfo, password, RequestSteamGuardCodeAsync,
             message => WriteLogThreadSafe($"DepotDownloader> {message}"), cancellationToken);
         if (exitCode != 0)

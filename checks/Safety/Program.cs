@@ -20,7 +20,7 @@ internal static class Checks
         }
         if (args is ["crash-direct", string directGame, string writeMode])
         {
-            var plan = new GameDownloadPlan(false, false, false, "unused", directGame, Ids, ["game.bin", "extra.bin"]);
+            var plan = new GameDownloadPlan(false, false, "unused", directGame, Ids, ["game.bin", "extra.bin"]);
             await GameDownloadOperation.ExecuteAsync(plan, (folder, _, _) =>
             {
                 if (writeMode == "changed") Write(folder, "extra.bin", "EDIT");
@@ -31,6 +31,7 @@ internal static class Checks
         }
         Directory.CreateDirectory(Root);
         await CheckSteamSignIn();
+        await CheckExistingCopy();
         await CheckSelection();
         await CheckStagedRollback();
         CheckBackupChain();
@@ -92,9 +93,10 @@ internal static class Checks
         var newer = Snapshot(FileEntry(exe, "new"), FileEntry("keep", "same"), FileEntry("partial", "right"), FileEntry("added", "Steam"));
         var selection = ManifestRollbackPlanner.Compare(old, newer, game, [exe]);
         Assert(selection.Files.ToHashSet().SetEquals([exe, "partial", "added"]), "Upgrade selected an unchanged file");
-        var plan = new GameDownloadPlan(false, backup, true, staging, game, Ids, selection.Files);
+        var plan = new GameDownloadPlan(false, backup, staging, game, Ids, selection.Files);
         var result = await GameDownloadOperation.ExecuteAsync(plan, async (folder, verify, token) =>
         {
+            Assert(verify == !backup, "Upgrade must request extra validation only for the live installation");
             var targets = selection.TargetFiles.Where(f => selection.Files.Contains(f.Path)).ToArray();
             var reused = await DownloadedPayload.ReuseFromCopiesAsync([donor], folder, targets, token, reuseDestination: true);
             Assert(reused.Paths.SetEquals([exe, "partial"]), "Upgrade failed to reuse both changed files");
@@ -241,6 +243,57 @@ internal static class Checks
     private static SteamManifest[] Snapshot(params ManifestFile[] files) => SteamManifestCache.DepotIds
         .Select((id, index) => new SteamManifest(id, (index + 1).ToString(), index == 0 ? files : [])).ToArray();
 
+    private static async Task CheckExistingCopy()
+    {
+        string game = Folder("existing-copy"), root = Folder("offline-manifests");
+        const string exe = "DOOMEternalx64vk.exe";
+        Write(game, exe, "EXE!");
+        Write(game, "data.bin", "GOOD");
+        var target = Snapshot(FileEntry(exe, "EXE!"), FileEntry("data.bin", "GOOD"));
+        foreach (var depot in target)
+        {
+            using var payload = new MemoryStream();
+            using var records = new BinaryWriter(payload);
+            foreach (var file in depot.Files)
+            {
+                using var mapping = new MemoryStream();
+                using var fields = new BinaryWriter(mapping);
+                fields.Write((byte)10); fields.Write(file.Path);
+                fields.Write((byte)16); fields.Write7BitEncodedInt64(file.Size);
+                fields.Write((byte)42); fields.Write((byte)20); fields.Write(Convert.FromHexString(file.Sha1));
+                records.Write((byte)10); records.Write7BitEncodedInt((int)mapping.Length); records.Write(mapping.ToArray());
+            }
+            WriteManifest(root, new ManifestRequest(depot.DepotId, depot.ManifestId), payload.ToArray());
+        }
+        Task Check(CancellationToken token = default) => GameDownloadOperation.VerifyExistingCopyAsync(
+            game, Ids, new SteamManifestCache(root, [], null), token);
+        await Check();
+        await RejectAsync<OperationCanceledException>(() => Check(new(true)), "Ignored offline cancellation");
+        Write(game, "data.bin", "BAD!");
+        await RejectAsync<InvalidDataException>(() => Check(), "Opened a damaged copy with a valid executable");
+        Assert(Read(game, "data.bin") == "BAD!", "The offline check modified the installation");
+        File.Delete(Path.Combine(game, "data.bin"));
+        await RejectAsync<FileNotFoundException>(() => Check(), "Opened a copy missing a game file");
+        Write(game, "data.bin", "GOOD");
+        File.Delete(Path.Combine(root, $"{target[^1].DepotId}_{target[^1].ManifestId}.manifest"));
+        await RejectAsync<FileNotFoundException>(() => Check(), "Opened a copy without all eight manifests");
+        Assert(!Directory.EnumerateDirectories(root).Any(), "Offline verification created a download folder");
+    }
+
+    private static void WriteManifest(string directory, ManifestRequest request, byte[] payload)
+    {
+        using var metadata = new MemoryStream();
+        using var fields = new BinaryWriter(metadata);
+        fields.Write((byte)8); fields.Write7BitEncodedInt(request.DepotId);
+        fields.Write((byte)16); fields.Write7BitEncodedInt64(long.Parse(request.ManifestId));
+        fields.Write((byte)72); fields.Write7BitEncodedInt64(SteamManifestReader.Crc32(BitConverter.GetBytes(payload.Length), payload));
+        using var manifest = new BinaryWriter(File.Create(Path.Combine(directory, $"{request.DepotId}_{request.ManifestId}.manifest")));
+        manifest.Write(0x71F617D0u); manifest.Write(payload.Length); manifest.Write(payload);
+        manifest.Write(0x1F4812BEu); manifest.Write((int)metadata.Length); manifest.Write(metadata.ToArray());
+        manifest.Write(0x1B81B817u); manifest.Write(0); // Signature section
+        manifest.Write(0x32C415ABu);
+    }
+
     private static async Task CheckSteamSignIn()
     {
         string cacheRoot = Folder("steam-sign-in");
@@ -249,19 +302,7 @@ internal static class Checks
         {
             batches.Add(requests.ToArray());
             string directory = Directory.CreateDirectory(Path.Combine(staging, ".DepotDownloader")).FullName;
-            foreach (var request in requests)
-            {
-                using var metadata = new MemoryStream();
-                using var fields = new BinaryWriter(metadata);
-                fields.Write((byte)8); fields.Write7BitEncodedInt(request.DepotId);
-                fields.Write((byte)16); fields.Write7BitEncodedInt64(long.Parse(request.ManifestId));
-                fields.Write((byte)72); fields.Write7BitEncodedInt64(SteamManifestReader.Crc32(new byte[4], []));
-                using var manifest = new BinaryWriter(File.Create(Path.Combine(directory, $"{request.DepotId}_{request.ManifestId}.manifest")));
-                manifest.Write(0x71F617D0u); manifest.Write(0); // Empty file list
-                manifest.Write(0x1F4812BEu); manifest.Write((int)metadata.Length); manifest.Write(metadata.ToArray());
-                manifest.Write(0x1B81B817u); manifest.Write(0); // Signature section
-                manifest.Write(0x32C415ABu);
-            }
+            foreach (var request in requests) WriteManifest(directory, request, []);
             return Task.CompletedTask;
         });
 
@@ -334,9 +375,10 @@ internal static class Checks
         Assert(selection.Files.SequenceEqual(new[] { "game.exe", "missing" }), "The initial rollback plan read same-size files or skipped a missing file");
         var stamps = new Dictionary<string, PatchBackup.FileStamp>(StringComparer.OrdinalIgnoreCase);
         var applied = selection.Files.ToList();
-        var plan = new GameDownloadPlan(false, true, false, output, game, Ids, applied);
-        var result = await GameDownloadOperation.ExecuteAsync(plan, (folder, _, _) =>
+        var plan = new GameDownloadPlan(false, true, output, game, Ids, applied);
+        var result = await GameDownloadOperation.ExecuteAsync(plan, (folder, validate, _) =>
         {
+            Assert(!validate, "A fresh patch workspace requested an extra validation pass");
             Write(folder, "game.exe", "OLD");
             Write(folder, "missing", "DATA");
             File.Delete(Path.Combine(game, "removed"));
@@ -390,7 +432,7 @@ internal static class Checks
         string workspace = "";
         async Task<string> Patch(string value, bool clean = true, bool fail = false)
         {
-            var plan = new GameDownloadPlan(false, true, false, null, game, Ids, ["base/game.bin"], clean);
+            var plan = new GameDownloadPlan(false, true, null, game, Ids, ["base/game.bin"], clean);
             var result = await GameDownloadOperation.ExecuteAsync(plan, (path, _, _) =>
             {
                 workspace = path;
@@ -409,7 +451,7 @@ internal static class Checks
         Assert(!Directory.Exists(workspace) && Directory.Exists(first) && Directory.Exists(second) &&
             Read(game, "base/game.bin") == "two", "Failed verification changed the game or left temporary files");
         await RejectAsync<OperationCanceledException>(() => GameDownloadOperation.ExecuteAsync(
-            new GameDownloadPlan(false, true, false, null, game, Ids, ["base/game.bin"], true),
+            new GameDownloadPlan(false, true, null, game, Ids, ["base/game.bin"], true),
             (path, _, _) =>
             {
                 workspace = path;
@@ -494,6 +536,17 @@ internal static class Checks
     {
         string game = Folder("cancel"), payload = Folder("cancel-payload");
         Write(game, "a.bin", "original"); Write(payload, "a.bin", "patched"); Write(payload, "new/b.bin", "new file");
+        string abandoned = Path.Combine(game, "abandoned-backup");
+        using (CancellationTokenSource beforePatch = new())
+        {
+            Reject<OperationCanceledException>(() => PatchBackup.Apply(payload, game, abandoned, beforePatch.Token,
+                includedFiles: ["a.bin"], log: line =>
+                {
+                    if (line.StartsWith("Backup:") && File.Exists(Path.Combine(abandoned, "files", "a.bin"))) beforePatch.Cancel();
+                }), "The patch continued after cancelling a completed backup before applying it");
+        }
+        Assert(!Directory.Exists(abandoned) && Read(game, "a.bin") == "original",
+            "Cancellation before the first replacement left a backup folder or changed the game");
         string backup = Path.Combine(game, "backup");
         using CancellationTokenSource cancel = new();
         Reject<OperationCanceledException>(() => PatchBackup.Apply(payload, game, backup, cancel.Token,
@@ -638,11 +691,28 @@ internal static class Checks
 
     private static async Task CheckEarlyDirectFailure()
     {
+        string noBackup = Folder("early-direct-without-backup");
+        Write(noBackup, "game.bin", "OLD");
+        var noBackupPlan = new GameDownloadPlan(false, false, null, noBackup, Ids, ["game.bin"]);
+        await RejectAsync<IOException>(() => GameDownloadOperation.ExecuteAsync(noBackupPlan,
+            (_, _, _) => throw new IOException("Download failed before writing any file"), (_, _) => Task.CompletedTask,
+            () => { }, _ => { }, _ => { }, default), "The direct update swallowed the download failure");
+        Assert(!GameDownloadOperation.HasPending(noBackup), "An unchanged game without a backup was locked to the failed download");
+        await GameDownloadOperation.ExecuteAsync(noBackupPlan with { ManifestIds = Ids.Reverse().ToArray() },
+            (folder, _, _) => { Write(folder, "game.bin", "NEW"); return Task.CompletedTask; }, (_, _) => Task.CompletedTask,
+            () => { }, _ => { }, _ => { }, default);
+        Assert(!GameDownloadOperation.HasPending(noBackup) && Read(noBackup, "game.bin") == "NEW",
+            "The direct update could not switch targets after a failure that left the game unchanged");
+        await RejectAsync<IOException>(() => GameDownloadOperation.ExecuteAsync(noBackupPlan,
+            (folder, _, _) => { Write(folder, "game.bin", "MID"); throw new IOException("Download failed after editing the game"); },
+            (_, _) => Task.CompletedTask, () => { }, _ => { }, _ => { }, default), "The interrupted direct update reported success");
+        Assert(GameDownloadOperation.HasPending(noBackup), "A same-size change in a game without a backup cleared the pending target");
+
         string game = Folder("early-direct"), payload = Folder("early-payload");
         string backup = Path.Combine(game, "EternalDownpatcher_Backup_early");
         Write(game, "game.bin", "OLD"); Write(payload, "game.bin", "NEW");
         PatchBackup.Apply(payload, game, backup, default, includedFiles: ["game.bin"]);
-        var plan = new GameDownloadPlan(false, false, false, "unused", game, Ids, ["a.bin"]);
+        var plan = new GameDownloadPlan(false, false, "unused", game, Ids, ["a.bin"]);
         await RejectAsync<IOException>(() => GameDownloadOperation.ExecuteAsync(plan, (folder, _, _) =>
         {
             Write(folder, ".DepotDownloader/cache.bin", "downloader metadata");
@@ -670,14 +740,25 @@ internal static class Checks
     {
         string folder = Folder("protected-standalone");
         Write(folder, "mods/keep.bin", "personal file");
-        var plan = new GameDownloadPlan(true, false, false, folder, null, Ids);
+        var plan = new GameDownloadPlan(true, false, folder, null, Ids);
         await RejectAsync<IOException>(() => GameDownloadOperation.ExecuteAsync(plan, (_, _, _) => throw new Exception("Unexpected download"),
             (_, _) => Task.CompletedTask, () => { }, _ => { }, _ => { }, default), "The download accepted an output folder with a file in its mods subfolder");
         Assert(Read(folder, "mods/keep.bin") == "personal file" && !GameDownloadOperation.CanUseOutput(folder, Ids, true),
             "Rejecting the folder changed its files or left a download record");
         folder = Folder("resumed-standalone");
+        await RejectAsync<OperationCanceledException>(() => GameDownloadOperation.ExecuteAsync(plan with { OutputFolder = folder },
+            (path, _, _) => { Write(path, "game.bin", "GOOD"); throw new OperationCanceledException(); },
+            (_, _) => Task.CompletedTask, () => { }, _ => { }, _ => { }, default), "The interrupted separate copy reported success");
+        Assert(GameDownloadOperation.CanUseOutput(folder, Ids, true) && GameDownloadOperation.HasIncompleteStandaloneDownload(folder),
+            "The interrupted copy was marked ready or could not be resumed");
         await GameDownloadOperation.ExecuteAsync(plan with { OutputFolder = folder }, (path, _, _) =>
         { Write(path, "game.bin", "GOOD"); return Task.CompletedTask; }, (_, _) => Task.CompletedTask, () => { }, _ => { }, _ => { }, default);
+        Assert(!GameDownloadOperation.HasIncompleteStandaloneDownload(folder), "The verified copy was still marked incomplete");
+        Write(folder, "steam_appid.txt", "000000");
+        Assert(GameDownloadOperation.HasIncompleteStandaloneDownload(folder), "A wrong Steam app ID was accepted");
+        File.Delete(Path.Combine(folder, "steam_appid.txt"));
+        Assert(GameDownloadOperation.HasIncompleteStandaloneDownload(folder), "A missing Steam app ID was accepted");
+        Write(folder, "steam_appid.txt", "782330");
         Assert(GameDownloadOperation.CanUseOutput(folder, Ids, true), "Could not reuse the folder to resume the same game version");
         Assert(!GameDownloadOperation.CanUseOutput(folder, Ids.Reverse().ToArray(), true), "The same download folder was accepted for another game version");
         var selection = ManifestRollbackPlanner.Compare(null, Snapshot(FileEntry("game.bin", "GOOD")), null, []);
@@ -688,6 +769,12 @@ internal static class Checks
         Reject<InvalidDataException>(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection,
             "eternaldownpatcher-version.json", default), "Verification accepted an extra file in the resumed download");
         Assert(Read(folder, "mods/unexpected.dll") == "keep", "The download removed an unexpected file");
+
+        string legacy = Folder("legacy-standalone");
+        Write(legacy, ".DepotDownloader/eternaldownpatcher-download.json", JsonSerializer.Serialize(new { FormatVersion = 1, ManifestIds = Ids }));
+        Assert(GameDownloadOperation.HasIncompleteStandaloneDownload(legacy), "A legacy download without its completion marker was marked ready");
+        Write(legacy, "steam_appid.txt", "782330");
+        Assert(!GameDownloadOperation.HasIncompleteStandaloneDownload(legacy), "A completed download from an older release was marked incomplete");
     }
 
     private static async Task CheckOverlappingDownloads()
@@ -695,7 +782,7 @@ internal static class Checks
         foreach (bool standalone in new[] { true, false })
         {
             string folder = Folder("shared-output-" + standalone), game = Folder("shared-game-" + standalone);
-            var plan = new GameDownloadPlan(standalone, true, false, folder, game, Ids, ["game.bin"]);
+            var plan = new GameDownloadPlan(standalone, true, folder, game, Ids, ["game.bin"]);
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Task first = GameDownloadOperation.ExecuteAsync(plan, async (path, _, _) =>
@@ -722,7 +809,7 @@ internal static class Checks
         }
         string foreign = Folder("foreign-patch-output"), target = Folder("protected-game");
         Write(foreign, "game.bin", "personal");
-        var staged = new GameDownloadPlan(false, true, false, foreign, target, Ids, ["game.bin"]);
+        var staged = new GameDownloadPlan(false, true, foreign, target, Ids, ["game.bin"]);
         await RejectAsync<IOException>(() => GameDownloadOperation.ExecuteAsync(staged,
             (_, _, _) => throw new Exception("Not our folder"), (_, _) => Task.CompletedTask, () => { }, _ => { }, _ => { }, default),
             "The app reused a nonempty patch folder with no download record");
@@ -738,21 +825,28 @@ internal static class Checks
     private static async Task CheckIncompleteDownload()
     {
         string folder = Folder("incomplete-full");
-        var plan = new GameDownloadPlan(true, false, false, folder, null, Ids);
+        var plan = new GameDownloadPlan(true, false, folder, null, Ids);
         var selection = ManifestRollbackPlanner.Compare(null, Snapshot(FileEntry("game.bin", "GOOD"), FileEntry("base/sound.bin", "SOUND")), null, []);
         Task Verify(string path, CancellationToken token) => DownloadedPayload.VerifyInstallationAsync(path, selection, token);
-        await RejectAsync<IOException>(() => GameDownloadOperation.ExecuteAsync(plan, (path, _, _) =>
+        await RejectAsync<IOException>(() => GameDownloadOperation.ExecuteAsync(plan, (path, validate, _) =>
         {
+            Assert(!validate, "An empty standalone folder requested an extra validation pass");
             Write(path, "game.bin", "GOOD");
             return Task.CompletedTask;
         }, Verify, () => { }, _ => { }, _ => { }, default), "Verification accepted a successful download that was missing a file");
         Assert(!File.Exists(Path.Combine(folder, "steam_appid.txt")), "The app created steam_appid.txt before the download was complete");
-        await GameDownloadOperation.ExecuteAsync(plan, (path, _, _) =>
+        await GameDownloadOperation.ExecuteAsync(plan, (path, validate, _) =>
         {
+            Assert(validate, "A resumed standalone download skipped validation");
             Write(path, "base/sound.bin", "SOUND");
             return Task.CompletedTask;
         }, Verify, () => { }, _ => { }, _ => { }, default);
         Assert(Read(folder, "steam_appid.txt") == "782330", "The retry did not write the expected Steam app ID");
+        await GameDownloadOperation.ExecuteAsync(plan, (_, validate, _) =>
+        {
+            Assert(validate, "Reusing a completed download skipped validation");
+            return Task.CompletedTask;
+        }, Verify, () => { }, _ => { }, _ => { }, default);
     }
 
     private static async Task CheckDownloadModes()
@@ -761,7 +855,7 @@ internal static class Checks
         Write(game, "a.bin", "GOOD"); Write(payload, "a.bin", "NEXT");
         string backup = Path.Combine(game, "backup");
         PatchBackup.Apply(payload, game, backup, default, includedFiles: ["a.bin"]);
-        var direct = new GameDownloadPlan(false, false, false, "unused", game, Ids, ["a.bin"]);
+        var direct = new GameDownloadPlan(false, false, "unused", game, Ids, ["a.bin"]);
         await RejectAsync<OperationCanceledException>(() => GameDownloadOperation.ExecuteAsync(direct,
             (folder, validate, token) => { Assert(folder == game && validate, "The direct update used the wrong folder or skipped validation");
                 Write(folder, "a.bin", "HALF"); throw new OperationCanceledException(); },
@@ -776,7 +870,7 @@ internal static class Checks
         Assert(GameDownloadOperation.ReadPending(game) is null && Read(game, "a.bin") == "DONE", "The completed update was still marked as pending");
         Reject<InvalidOperationException>(() => PatchBackup.Restore(backup, game), "The old backup was still usable after a completed direct update");
         string standalone = Folder("standalone");
-        var full = new GameDownloadPlan(true, true, false, standalone, game, Ids);
+        var full = new GameDownloadPlan(true, true, standalone, game, Ids);
         await GameDownloadOperation.ExecuteAsync(full, (folder, _, _) => { Write(folder, "game.exe", "standalone"); return Task.CompletedTask; },
             (_, _) => Task.CompletedTask, () => throw new Exception("A separate download tried to check the selected Steam installation"), _ => { }, _ => { }, default);
         Assert(Read(game, "a.bin") == "DONE" && Read(standalone, "game.exe") == "standalone", "The separate download wrote outside its output folder");

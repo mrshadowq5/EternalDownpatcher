@@ -34,10 +34,15 @@ internal static class UiText
         ["UnknownVersion"] = ("Unknown version", "Неизвестная версия", "Versión desconocida"),
         ["BrowseGameFolder"] = ("Choose another folder…", "Выбрать другую папку…", "Elegir otra carpeta…"),
         ["FoundTarget"] = (
-            "Found a folder for version {0}",
-            "Найдена папка версии {0}",
-            "Se encontró una carpeta de la versión {0}"),
-        ["OpenExisting"] = ("Open this folder", "Открыть эту папку", "Abrir esta carpeta"),
+            "Check an existing copy of {0} or create a new one",
+            "Проверить найденную копию {0} или создать новую",
+            "Verifica una copia de {0} o crea otra"),
+        ["OpenExisting"] = ("Verify and open folder", "Проверить и открыть папку", "Verificar y abrir carpeta"),
+        ["CheckingCopy"] = ("Verifying game files", "Проверка файлов игры", "Verificando archivos del juego"),
+        ["CopyVerificationFailed"] = (
+            "Could not verify this copy. Check the files and local Steam manifests, or download a separate copy.",
+            "Не удалось подтвердить целостность копии. Проверьте файлы и локальные манифесты Steam или скачайте отдельную копию.",
+            "No se pudo verificar esta copia. Comprueba los archivos y los manifiestos locales de Steam o descarga una copia independiente."),
         ["CreateSeparate"] = ("Create a separate copy", "Создать отдельную копию", "Crear una copia independiente"),
         ["ChooseInstallation"] = (
             "Found {0} installations. Choose a game folder.",
@@ -91,31 +96,10 @@ internal static class UiText
             "Обновление EternalDownpatcher",
             "Actualización de EternalDownpatcher"),
         ["AppUpdateAvailable"] = ("Version {0} is available", "Доступна версия {0}", "Versión {0} disponible"),
-        ["AppUpdateChanges"] = ("What’s new", "Что нового", "Novedades"),
-        ["AppUpdateNoNotes"] = (
-            "No release notes were published for this version.",
-            "У этой версии нет описания изменений.",
-            "No se publicaron notas para esta versión."),
-        ["AppUpdateInstalled"] = ("Installed version: {0}", "Установленная версия: {0}", "Versión instalada: {0}"),
-        ["AppUpdateNow"] = ("Update now", "Обновить сейчас", "Actualizar ahora"),
         ["AppUpdateInstallHint"] = (
             "Install EternalDownpatcher {0}",
             "Установить EternalDownpatcher {0}",
             "Instalar EternalDownpatcher {0}"),
-        ["AppUpdateCheckHint"] = ("Check for updates", "Проверить обновления", "Buscar actualizaciones"),
-        ["AppUpdateCooldown"] = (
-            "Checks are available once every 5 seconds",
-            "Проверять обновления можно раз в 5 секунд",
-            "Puedes buscar actualizaciones cada 5 segundos"),
-        ["AppUpdateChecking"] = (
-            "Checking for EternalDownpatcher updates…",
-            "Проверяем обновления EternalDownpatcher…",
-            "Buscando actualizaciones de EternalDownpatcher…"),
-        ["AppUpdateNone"] = (
-            "No newer stable release is available.",
-            "Новых стабильных версий нет.",
-            "No hay una versión estable más reciente."),
-        ["AppUpdateLater"] = ("Later", "Позже", "Más tarde"),
         ["AppUpdateDownload"] = (
             "Downloading EternalDownpatcher…",
             "Скачивание EternalDownpatcher…",
@@ -137,10 +121,6 @@ internal static class UiText
             "GitHub is still limiting update checks. Check again after {0:G} (local time).",
             "GitHub всё ещё ограничивает проверку обновлений. Повторите проверку после {0:G} по местному времени.",
             "GitHub sigue limitando la comprobación. Vuelve a comprobar después de {0:G} (hora local)."),
-        ["AppUpdateRestart"] = (
-            "The app will restart after installing the update.",
-            "После установки программа перезапустится.",
-            "La aplicación se reiniciará después de instalar la actualización."),
         ["SelectGameFolder"] = ("Select game folder", "Выбрать папку DOOM Eternal", "Seleccionar carpeta de DOOM Eternal"),
         ["GameVersion"] = ("Game Version *", "Версия игры *", "Versión del juego *"),
         ["SteamUsername"] = ("Steam Account Name *", "Логин Steam *", "Nombre de cuenta Steam *"),
@@ -174,10 +154,7 @@ internal static class UiText
             "Обновить выбранную игру с {0} до {1}?",
             "¿Actualizar la instalación seleccionada de {0} a {1}?"),
         ["UpgradeDone"] = ("Game upgraded to {0}.", "Игра обновлена до {0}.", "Juego actualizado a {0}."),
-        ["UpgradeEnabled"] = ("Upgrade mode enabled.", "Включён режим обновления игры.", "Modo de actualización activado."),
         ["PatchExistingMode"] = ("Downpatch", "Даунпатч игры", "Aplicar parche"),
-        ["ValidateFiles"] = ("Validate files", "Проверять файлы", "Validar archivos"),
-        ["CreateBackup"] = ("Create backup", "Создавать резервную копию", "Crear copia de seguridad"),
         ["SteamSigningInLabel"] = ("Signing in…", "Вход в Steam…", "Iniciando sesión…"),
         ["SteamSignedInLabel"] = ("Signed in to Steam", "Вход выполнен", "Sesión iniciada"),
         ["SteamSigningIn"] = (
@@ -236,18 +213,10 @@ internal static class UiText
             "This will download the required files, back up replaced originals, then apply the selected version. Continue?",
             "Будут загружены нужные файлы, сохранены заменяемые оригиналы и применена выбранная версия. Продолжить?",
             "Se descargarán los archivos necesarios, se guardarán los originales reemplazados y se aplicará la versión elegida. ¿Continuar?"),
-        ["VerifiedRollbackFiles"] = (
-            "Verified rollback: download/apply {0} changed files; matching files are kept.",
-            "Проверенный даунпатч: загрузить и применить {0} изменённых файлов; совпадающие файлы сохраняются.",
-            "Reversión verificada: descargar y aplicar {0} archivos modificados; se conservan los idénticos."),
         ["ReuseVerifiedDownload"] = (
             "Keeping the download folder. Existing selected files will be verified and reused; unrelated files will not be applied.",
             "Папка загрузки сохраняется. Нужные файлы будут проверены и использованы повторно; остальные файлы не будут применены.",
             "Se conserva la carpeta de descarga. Los archivos seleccionados se verificarán y reutilizarán; los demás no se aplicarán."),
-        ["DirectReuseHint"] = (
-            "Backup off: check and update the game in place.",
-            "Без бэкапа: проверка и обновление в папке игры.",
-            "Sin copia: comprobar y actualizar el juego directamente."),
         ["DirectGameFolder"] = (
             "Game folder (updated directly)",
             "Папка игры (обновление напрямую)",
@@ -256,10 +225,6 @@ internal static class UiText
             "Update this installation directly to version {0}?\n\n{1}\n\nBackup is OFF. Game files may be changed or removed during downloading. Earlier partial backups cannot safely undo this direct update. If interrupted, select the same version and start again to finish.\n\nExisting files will be checked and matching chunks reused. Continue?",
             "Обновить эту установленную игру до версии {0} напрямую?\n\n{1}\n\nБэкап ВЫКЛЮЧЕН. Файлы игры могут меняться и удаляться уже во время загрузки. Ранее созданные частичные бэкапы не позволяют безопасно отменить такое обновление. При прерывании выберите ту же версию и запустите снова для завершения.\n\nИмеющиеся файлы будут проверены, совпадающие части использованы повторно. Продолжить?",
             "¿Actualizar esta instalación directamente a la versión {0}?\n\n{1}\n\nLa copia de seguridad está DESACTIVADA. Los archivos pueden cambiar o eliminarse durante la descarga. Las copias parciales anteriores no permiten deshacer esta actualización de forma segura. Si se interrumpe, elige la misma versión y vuelve a iniciar para terminar.\n\nSe comprobarán los archivos existentes y se reutilizarán las partes coincidentes. ¿Continuar?"),
-        ["DirectTargetCheck"] = (
-            "All target files will be checked; missing or different data will be downloaded. The maximum download is a full game copy.",
-            "Будут проверены все файлы целевой версии и скачаны недостающие или отличающиеся данные. Максимальный объём — полная копия игры.",
-            "Se comprobarán todos los archivos de destino y se descargarán los datos que falten o difieran. El máximo es una copia completa del juego."),
         ["DirectUpdateLog"] = (
             "Backup is off. Updating the game directly and reusing existing data.",
             "Бэкап отключён. Обновление идёт прямо в папке игры с повторным использованием имеющихся данных.",
@@ -276,21 +241,12 @@ internal static class UiText
             "Finish the interrupted update to {0} with backup off before choosing another target.",
             "Сначала завершите прерванное обновление до {0} с отключённым бэкапом.",
             "Termina la actualización interrumpida a {0} sin copia antes de elegir otro destino."),
-        ["DirectExecutableMissing"] = (
-            "The target executable is missing after the direct update. Run the same target again to finish.",
-            "После обновления отсутствует EXE целевой версии. Запустите ту же версию снова для завершения.",
-            "Falta el ejecutable de destino. Vuelve a iniciar la misma versión para terminar."),
         ["DirectExecutableMismatch"] = (
             "The executable does not match the target version. Run the same target again to finish the direct update.",
             "EXE не соответствует целевой версии. Запустите ту же версию снова для завершения обновления.",
             "El ejecutable no coincide con el destino. Vuelve a iniciar la misma versión para terminar la actualización."),
-        ["BackupOptionSaveFailed"] = (
-            "Could not save the backup preference. It applies for this session.",
-            "Не удалось сохранить выбор бэкапа. Он действует в текущем сеансе.",
-            "No se pudo guardar la opción de copia. Se aplica durante esta sesión."),
         ["OutputLog"] = ("Output Log", "Лог", "Registro"),
         ["CopyLog"] = ("Copy Log", "Копировать лог", "Copiar registro"),
-        ["Browse"] = ("Browse", "Обзор", "Examinar"),
         ["RestoreBackup"] = ("Restore Backup", "Восстановить бэкап", "Restaurar copia"),
         ["OpenFolder"] = ("Open Folder", "Открыть папку", "Abrir carpeta"),
         ["Download"] = ("Download", "Скачать", "Descargar"),
@@ -322,10 +278,6 @@ internal static class UiText
         ["ShakeTree"] = ("Shake the tree", "Потрясти ёлочку", "Agitar el árbol"),
         ["CancelAction"] = ("Cancel", "Отмена", "Cancelar"),
         ["CancellingAction"] = ("Cancelling…", "Отменяется…", "Cancelando…"),
-        ["InvalidDoomRootFolderShort"] = (
-            "Invalid DOOM Eternal root folder.",
-            "Неверная папка DOOM Eternal.",
-            "Carpeta de DOOM Eternal no válida."),
         ["RootSelectedButVersionNotDetected"] = (
             "Root selected, but version was not detected.",
             "Папка выбрана, но версия не была определена.",
@@ -366,10 +318,6 @@ internal static class UiText
             "Selected version has invalid manifest data.",
             "У выбранной версии неверные manifest-данные.",
             "La versión seleccionada tiene datos de manifest no válidos."),
-        ["InstalledVersionNotDetected"] = (
-            "Installed DOOM Eternal version was not detected.",
-            "Установленная версия DOOM Eternal не была определена.",
-            "No se detectó la versión instalada de DOOM Eternal."),
         ["UnableCompareVersions"] = (
             "Unable to compare selected and installed versions.",
             "Не удалось сравнить выбранную и установленную версии.",
@@ -378,10 +326,6 @@ internal static class UiText
             "Selected downpatch version must be older than the installed version.",
             "Выбранная версия для даунпатча должна быть старее установленной версии.",
             "La versión seleccionada para el downpatch debe ser más antigua que la versión instalada."),
-        ["GenerateFilelistFailed"] = (
-            "Failed to generate filelist: {0}",
-            "Не удалось создать filelist: {0}",
-            "No se pudo generar el filelist: {0}"),
         ["DownloadFolderIsDoomRoot"] = (
             "Choose an empty folder or the original download folder for this version.",
             "Выберите пустую папку или прежнюю папку загрузки этой версии.",
@@ -441,14 +385,6 @@ internal static class UiText
             "DepotDownloader failed. Exit code: {0}",
             "DepotDownloader завершился с ошибкой. Код выхода: {0}",
             "DepotDownloader falló. Código de salida: {0}"),
-        ["OutputFolderEmptyAfterDownload"] = (
-            "DepotDownloader finished, but output folder is empty.",
-            "DepotDownloader завершился, но папка вывода пустая.",
-            "DepotDownloader terminó, pero la carpeta de salida está vacía."),
-        ["DownloadedExecutableMissing"] = (
-            "The selected game executable was not downloaded. The installation was not changed.",
-            "Исполняемый файл выбранной версии не был скачан. Установленная игра не изменена.",
-            "No se descargó el ejecutable seleccionado. La instalación no cambió."),
         ["DownloadedExecutableMismatch"] = (
             "The downloaded executable does not match the selected version. The installation was not changed.",
             "Скачанный EXE не соответствует выбранной версии. Установленная игра не изменена.",
@@ -543,14 +479,6 @@ internal static class UiText
             "The cached or downloaded catalog is older than the bundled catalog. Keeping the current version list.",
             "В кэше или на GitHub найден более старый каталог. Используется текущий список версий.",
             "El catálogo en caché o descargado es anterior al incluido. Se mantiene la lista actual."),
-        ["AmbiguousBuild"] = (
-            "Several Steam builds share this EXE. The launcher and install metadata do not identify one build. Use Download All Files for a separate copy.",
-            "Несколько сборок Steam используют этот EXE. По лаунчеру и данным установки нельзя однозначно определить сборку. Для отдельной копии выберите Download All Files.",
-            "Varias compilaciones de Steam comparten este EXE. El lanzador y los metadatos no identifican una compilación. Usa Download All Files para una copia separada."),
-        ["CompleteTargetDownloadWarning"] = (
-            "This source build requires every file of the target version. The download may be as large as a complete game copy.",
-            "Для даунпатча с этой сборки нужны все файлы целевой версии. Объём загрузки может соответствовать полной копии игры.",
-            "Esta compilación requiere todos los archivos de la versión de destino. La descarga puede ocupar tanto como el juego completo."),
         ["VersionDataCancelled"] = (
             "Cancelled or timed out.",
             "Отмена или истекло время ожидания.",
@@ -571,13 +499,10 @@ internal static class UiText
 
         // Settings dialog
         ["Settings"] = ("Settings", "Настройки", "Configuración"),
-        ["Downpatcher"] = ("Downpatcher", "Даунпатчер", "Downpatcher"),
-        ["DownpatchSettings"] = ("Installed game downpatching", "Даунпатч установленной игры", "Revertir el juego instalado"),
         ["BackupSettingsNote"] = (
             "Saves the files that Downpatch or Upgrade replaces.",
             "Сохраняет файлы, которые будут заменены при откате или обновлении игры.",
             "Guarda los archivos que se reemplazan al cambiar de versión."),
-        ["Appearance"] = ("Appearance", "Оформление", "Apariencia"),
         ["Info"] = ("Info", "Инфо", "Info"),
         ["Cancel"] = ("Cancel", "Отмена", "Cancelar"),
         ["ApplicationLanguage"] = ("Application language", "Язык приложения", "Idioma de la aplicación"),
@@ -594,10 +519,6 @@ internal static class UiText
             "Remember your Steam account name? Anyone with access to settings.json can see it.",
             "Запомнить логин Steam на этом компьютере? Любой, у кого есть доступ к settings.json, сможет его прочитать.",
             "¿Quieres recordar el nombre de tu cuenta de Steam en este equipo? Cualquier persona con acceso a settings.json podrá leerlo."),
-        ["DepotDownloaderVersion"] = (
-            "DepotDownloader version 1.2",
-            "Версия DepotDownloader: 1.2",
-            "Versión de DepotDownloader: 1.2"),
         ["HelpText"] = (
             "If you run into a problem or a bug using Downpatcher, request help on MDSR Discord or ping/DM me if needed.",
             "Если у вас возникла проблема или вы столкнулись с багом, напишите в Modern DOOM Speedrunning Discord или пинганите/напишите мне в лс.",

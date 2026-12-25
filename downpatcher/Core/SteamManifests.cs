@@ -13,11 +13,11 @@ internal sealed class SteamManifestCache
     internal static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EternalDownpatcher", "manifests");
     private readonly string _root;
     private readonly string[] _searchFolders;
-    private readonly Func<IReadOnlyList<ManifestRequest>, string, CancellationToken, Task> _fetch;
+    private readonly Func<IReadOnlyList<ManifestRequest>, string, CancellationToken, Task>? _fetch;
     private readonly Dictionary<ManifestRequest, SteamManifest> _loaded = [];
 
     internal SteamManifestCache(string root, IEnumerable<string> searchFolders,
-        Func<IReadOnlyList<ManifestRequest>, string, CancellationToken, Task> fetch)
+        Func<IReadOnlyList<ManifestRequest>, string, CancellationToken, Task>? fetch)
     {
         _root = Path.GetFullPath(root); _fetch = fetch;
         _searchFolders = new[] { _root }.Concat(searchFolders).Where(path => !string.IsNullOrWhiteSpace(path))
@@ -71,6 +71,8 @@ internal sealed class SteamManifestCache
     private async Task FetchAsync(IReadOnlyList<ManifestRequest> requests, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (_fetch is null)
+            throw new FileNotFoundException("Missing local Steam manifests: " + string.Join(", ", requests.Select(FileName)));
         PathSafety.RejectLinks(_root); Directory.CreateDirectory(_root);
         string staging = Path.Combine(_root, "download-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(staging);

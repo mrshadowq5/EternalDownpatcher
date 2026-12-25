@@ -4,12 +4,11 @@ using System.Security.Cryptography;
 
 namespace EternalDownpatcher.WinForms;
 
-internal sealed record GameDownloadPlan(bool Standalone, bool CreateBackup, bool ValidateFiles,
+internal sealed record GameDownloadPlan(bool Standalone, bool CreateBackup,
     string? OutputFolder, string? GameFolder, string[] ManifestIds, IReadOnlyList<string>? FilesToApply = null,
     bool AutoCleanBackups = false)
 {
     internal bool Direct => !Standalone && !CreateBackup;
-    internal bool VerifyExistingFiles => Direct || ValidateFiles;
 }
 
 internal sealed record GameDownloadResult(string? BackupFolder, int AppliedFiles);
@@ -17,21 +16,9 @@ internal sealed record GameDownloadResult(string? BackupFolder, int AppliedFiles
 internal static class GameDownloadOperation
 {
     private const string PendingName = ".DepotDownloader/eternaldownpatcher-pending.json";
-    private sealed record PendingUpdate(int FormatVersion, string[] ManifestIds);
+    private sealed record DownloadState(int FormatVersion, string[] ManifestIds, bool? Completed = null);
 
-    internal static string[]? ReadPending(string gameFolder)
-    {
-        try
-        {
-            string path = PathSafety.Resolve(gameFolder, PendingName);
-            if (!File.Exists(path) || new FileInfo(path).Length > 4096) return null;
-            PendingUpdate? pending = JsonSerializer.Deserialize<PendingUpdate>(File.ReadAllText(path));
-            return pending is { FormatVersion: 1, ManifestIds.Length: 8 } &&
-                pending.ManifestIds.All(id => ulong.TryParse(id, out ulong number) && number != 0) ? pending.ManifestIds : null;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
-        { return null; }
-    }
+    internal static string[]? ReadPending(string gameFolder) => ReadDownloadState(gameFolder, PendingName)?.ManifestIds;
 
     internal static bool HasPending(string gameFolder) => File.Exists(PathSafety.Resolve(gameFolder, PendingName));
 
@@ -108,6 +95,7 @@ internal static class GameDownloadOperation
         PathSafety.RejectLinks(folder);
         if (!plan.Standalone && !plan.Direct) PathSafety.RequireSeparate(folder, plan.GameFolder!);
         if (plan.Direct && !Directory.Exists(folder)) throw new DirectoryNotFoundException("The selected game folder does not exist.");
+        bool verifyExisting = plan.Direct;
         using IDisposable operation = await Task.Run(() => plan.Direct ? PatchBackup.BeginDirectUpdate(folder, () =>
         {
             ValidateDownloadFolder(folder, cancellationToken);
@@ -116,22 +104,11 @@ internal static class GameDownloadOperation
                 throw new InvalidDataException("The interrupted direct update has invalid recovery metadata.");
             if (pending is not null && !pending.SequenceEqual(plan.ManifestIds))
                 throw new InvalidOperationException("Finish the interrupted version before selecting another target.");
-        }, cancellationToken, log) : PrepareOutput(folder, plan.ManifestIds, plan.Standalone, cancellationToken), cancellationToken);
-        if (plan.Direct)
-        {
-            string state = PathSafety.Resolve(folder, PendingName);
-            Directory.CreateDirectory(Path.GetDirectoryName(state)!);
-            string temporary = state + ".tmp";
-            try
-            {
-                File.WriteAllText(temporary, JsonSerializer.Serialize(new PendingUpdate(1, plan.ManifestIds)));
-                File.Move(temporary, state, overwrite: true);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
-        }
+        }, cancellationToken, log) : PrepareOutput(folder, plan.ManifestIds, plan.Standalone, cancellationToken, out verifyExisting), cancellationToken);
         try
         {
-            await download(folder, plan.VerifyExistingFiles, cancellationToken);
+            if (plan.Direct) SaveDownloadState(folder, plan.ManifestIds, PendingName);
+            await download(folder, verifyExisting, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             await verifyDownloaded(folder, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
@@ -152,6 +129,7 @@ internal static class GameDownloadOperation
         if (plan.Standalone)
         {
             File.WriteAllText(PathSafety.Resolve(folder, "steam_appid.txt"), "782330");
+            SaveDownloadState(folder, plan.ManifestIds, StandaloneState, completed: true);
             return new(null, 0);
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -186,7 +164,8 @@ internal static class GameDownloadOperation
         return true;
     }
 
-    private static IDisposable PrepareOutput(string folder, string[] manifests, bool standalone, CancellationToken token)
+    private static IDisposable PrepareOutput(string folder, string[] manifests, bool standalone,
+        CancellationToken token, out bool verifyExisting)
     {
         string error = standalone ? "Choose an empty folder or the original download folder for this version."
             : "Cannot use the temporary patch folder.";
@@ -196,10 +175,25 @@ internal static class GameDownloadOperation
         {
             if (!CanUseOutput(folder, manifests, standalone)) throw new IOException(error);
             ValidateDownloadFolder(folder, token);
-            SaveDownloadState(folder, manifests, standalone ? StandaloneState : PatchState);
+            // Check for a previous download under the lock, before writing this run's receipt.
+            string stateName = standalone ? StandaloneState : PatchState;
+            verifyExisting = File.Exists(PathSafety.Resolve(folder, stateName));
+            SaveDownloadState(folder, manifests, stateName, completed: standalone ? false : null);
             return operation;
         }
         catch { operation.Dispose(); throw; }
+    }
+
+    internal static async Task VerifyExistingCopyAsync(string folder, string[] ids, SteamManifestCache cache,
+        CancellationToken token, Action<int, int, string>? progress = null)
+    {
+        token.ThrowIfCancellationRequested();
+        if (HasPending(folder) || HasIncompleteStandaloneDownload(folder))
+            throw new InvalidDataException("The selected installation has an unfinished download.");
+        var target = await cache.SnapshotAsync(ids, token);
+        var selection = ManifestRollbackPlanner.Compare(null, target, null, ["DOOMEternalx64vk.exe"], token);
+        await DownloadedPayload.VerifyInstallationAsync(folder, selection, token, progress);
+        token.ThrowIfCancellationRequested();
     }
 
     internal static void VerifyStandaloneContents(string folder, ManifestSelection selection, string receiptName, CancellationToken token)
@@ -214,26 +208,41 @@ internal static class GameDownloadOperation
 
     private static bool MatchesDownloadState(string folder, string[]? manifests, string stateName)
     {
+        DownloadState? state = ReadDownloadState(folder, stateName);
+        return state is not null && (manifests is null || state.ManifestIds.SequenceEqual(manifests));
+    }
+
+    internal static bool HasIncompleteStandaloneDownload(string folder)
+    {
+        if (!File.Exists(PathSafety.Resolve(folder, StandaloneState))) return false;
+        DownloadState? state = ReadDownloadState(folder, StandaloneState);
+        if (state is null || state.Completed is false) return true;
+        // Both legacy and current standalone copies need their Steam app ID, even after a completed download.
+        var marker = new FileInfo(PathSafety.Resolve(folder, "steam_appid.txt"));
+        return !marker.Exists || marker.Length > 16 || File.ReadAllText(marker.FullName).Trim() != "782330";
+    }
+
+    private static DownloadState? ReadDownloadState(string folder, string stateName)
+    {
         try
         {
             string path = PathSafety.Resolve(folder, stateName);
-            if (!File.Exists(path) || new FileInfo(path).Length > 4096) return false;
-            PendingUpdate? state = JsonSerializer.Deserialize<PendingUpdate>(File.ReadAllText(path));
+            if (!File.Exists(path) || new FileInfo(path).Length > 4096) return null;
+            DownloadState? state = JsonSerializer.Deserialize<DownloadState>(File.ReadAllText(path));
             return state is { FormatVersion: 1, ManifestIds.Length: 8 }
-                && state.ManifestIds.All(id => ulong.TryParse(id, out ulong value) && value > 0)
-                && (manifests is null || state.ManifestIds.SequenceEqual(manifests));
+                && state.ManifestIds.All(id => ulong.TryParse(id, out ulong value) && value > 0) ? state : null;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return false; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return null; }
     }
 
-    private static void SaveDownloadState(string folder, string[] manifests, string stateName)
+    private static void SaveDownloadState(string folder, string[] manifests, string stateName, bool? completed = null)
     {
         string path = PathSafety.Resolve(folder, stateName);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(new PendingUpdate(1, manifests)));
+            File.WriteAllText(temporary, JsonSerializer.Serialize(new DownloadState(1, manifests, completed)));
             File.Move(temporary, path, overwrite: true);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
@@ -677,7 +686,7 @@ internal static class PatchBackup
         PathSafety.RejectLinks(backup);
         if (!Directory.Exists(target) || !PathSafety.Contains(target, backup) ||
             string.Equals(Path.GetFullPath(target), Path.GetFullPath(backup), StringComparison.OrdinalIgnoreCase) ||
-            Directory.Exists(backup))
+            Path.Exists(backup))
             throw new InvalidOperationException("A new backup folder inside the game folder is required.");
 
         using IDisposable operation = AcquireLock(target);
@@ -713,27 +722,42 @@ internal static class PatchBackup
                 newDirectories.Add(Path.GetRelativePath(target, parent));
 
         string originals = Path.Combine(backup, "files");
-        Directory.CreateDirectory(originals);
+        if (Path.Exists(backup)) throw new IOException("The backup folder already exists.");
         Manifest manifest = new(2, files, newDirectories.OrderByDescending(path => path.Length).ToArray(),
             previous.InstallationId, Guid.NewGuid().ToString("N"), previous.CurrentBackupId);
-        SaveManifest(backup, manifest);
-        var backupProgress = new TransferProgress("Backup", log is null ? 0 : files.Where(f => f.Existed)
-            .Sum(f => new FileInfo(PathSafety.Resolve(target, f.Path)).Length), log);
-        for (int index = 0; index < files.Length; index++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Entry file = files[index];
-            if (file.Existed)
-                files[index] = file with { Original = CopyFile(PathSafety.Resolve(target, file.Path),
-                    PathSafety.Resolve(originals, file.Path), token: cancellationToken, copied: backupProgress.Add) };
-        }
-        backupProgress.Finish();
-        manifest = manifest with { Ready = true };
-        SaveManifest(backup, manifest);
-        cancellationToken.ThrowIfCancellationRequested();
-        // Save the recovery record before touching the first game file
         Chain active = previous with { CurrentBackupId = manifest.BackupId, Pending = true };
-        SaveChain(target, active);
+        try
+        {
+            Directory.CreateDirectory(originals);
+            SaveManifest(backup, manifest);
+            var backupProgress = new TransferProgress("Backup", log is null ? 0 : files.Where(f => f.Existed)
+                .Sum(f => new FileInfo(PathSafety.Resolve(target, f.Path)).Length), log);
+            for (int index = 0; index < files.Length; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Entry file = files[index];
+                if (file.Existed)
+                    files[index] = file with { Original = CopyFile(PathSafety.Resolve(target, file.Path),
+                        PathSafety.Resolve(originals, file.Path), token: cancellationToken, copied: backupProgress.Add) };
+            }
+            backupProgress.Finish();
+            manifest = manifest with { Ready = true };
+            SaveManifest(backup, manifest);
+            cancellationToken.ThrowIfCancellationRequested();
+            // Save the recovery record before touching the first game file.
+            SaveChain(target, active);
+        }
+        catch
+        {
+            try
+            {
+                if (ReadChain(target)?.CurrentBackupId != manifest.BackupId)
+                    DiscardUnregisteredBackup(backup, originals, files);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or InvalidDataException)
+            { log?.Invoke($"Could not remove the incomplete backup at {backup}: {error.Message}"); }
+            throw;
+        }
         int completed = 0;
         try
         {
@@ -768,6 +792,22 @@ internal static class PatchBackup
             catch (Exception error) { log?.Invoke($"Backup cleanup skipped or incomplete: {error.Message}"); }
         }
         return completed;
+    }
+
+    private static void DiscardUnregisteredBackup(string backup, string originals, IEnumerable<Entry> files)
+    {
+        var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { backup, originals };
+        foreach (Entry file in files.Where(file => file.Existed))
+        {
+            string path = PathSafety.Resolve(originals, file.Path);
+            if (file.Original is not null && File.Exists(path)) File.Delete(path);
+            for (string? parent = Path.GetDirectoryName(path); parent is not null && directories.Add(parent);
+                 parent = Path.GetDirectoryName(parent)) { }
+        }
+        string metadata = PathSafety.Resolve(backup, ManifestName);
+        if (File.Exists(metadata)) File.Delete(metadata);
+        foreach (string directory in directories.OrderByDescending(path => path.Length))
+            if (Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
     }
 
     private static void PruneOldBackups(string target, string newest, Manifest current, Action<string>? log)
@@ -903,16 +943,14 @@ internal static class PatchBackup
             if (chain?.Pending == true)
                 throw new InvalidOperationException("Restore the interrupted backup operation before updating the game directly.");
             validate?.Invoke();
-            if (chain is { CurrentBackupId: not null, BeforeDirectUpdate: null })
+            if (!GameDownloadOperation.HasPending(target))
             {
-                if (GameDownloadOperation.HasPending(target))
-                    CompleteDirectUpdate(target); // An interrupted older update left no record of the original files
-                else
-                {
-                    log?.Invoke("Checking existing game files before the direct update to preserve backup recovery.");
-                    SaveChain(target, chain with { BeforeDirectUpdate = InstallationHash(target, token) });
-                }
+                chain ??= new(1, Guid.NewGuid().ToString("N"), null);
+                log?.Invoke("Recording the current game files before the direct update.");
+                SaveChain(target, chain with { BeforeDirectUpdate = InstallationHash(target, token) });
             }
+            else if (chain is { CurrentBackupId: not null, BeforeDirectUpdate: null })
+                CompleteDirectUpdate(target); // An interrupted older update has no record of the original files.
             return operation;
         }
         catch { operation.Dispose(); throw; }
@@ -921,7 +959,8 @@ internal static class PatchBackup
     // Call this under the installation lock after verification and before clearing the pending marker
     internal static void CompleteDirectUpdate(string target)
     {
-        if (ReadChain(target) is { CurrentBackupId: not null })
+        Chain? chain = ReadChain(target);
+        if (chain is not null && (chain.CurrentBackupId is not null || chain.BeforeDirectUpdate is not null))
             SaveChain(target, new(1, Guid.NewGuid().ToString("N"), null));
     }
 
