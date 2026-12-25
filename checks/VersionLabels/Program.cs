@@ -1051,11 +1051,15 @@ internal static class Checks
         Assert(label.Text == "", "No source path should be shown before discovery");
         typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { other });
         Call(form, "UpdateReuseSource");
-        Assert(label.Text == "Copying files from… " + other, "Automatic discovery should show the source path");
+        string ExpectedSource(string path) => "Local source: " + Path.Combine("…", Path.GetFileName(scratch), Path.GetFileName(path));
+        Assert(label.Text == ExpectedSource(other), "Automatic discovery should show the short source path");
+        typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { other, source });
+        Call(form, "UpdateReuseSource");
+        Assert(label.Text == "2 game folders available for reuse.", "Multiple sources should show the 2.0 folder count");
         void Pick(string? path, bool forReuse) => WaitForUiTask((Task)Call(form, "ChooseGameFolderAsync", path, forReuse)!);
         Pick(source, true);
         Assert(output.Text == standalone && Field<string?>(form, "_doomRootFolder") is null &&
-            Field<object?>(form, "_installedVersion") is null && label.Text.Contains(source),
+            Field<object?>(form, "_installedVersion") is null && label.Text == ExpectedSource(source),
             "The standalone source became a game or download destination");
         Field<RadioButton>(form, "_upgradeRadioButton").Checked = true;
         Assert(output.Text == "" && !combo.Enabled, "An optional source was used as the upgrade target");
@@ -1078,7 +1082,7 @@ internal static class Checks
                 Field<object>(form, "_installedVersion") == installed && combo.SelectedItem == selected &&
                 Field<Label>(form, "_gameFolderStatusLabel").Text == status, "Changing the source changed the target in " + mode);
             Pick(source, true);
-            Assert(label.Text.Contains(source) && Field<ToolTip>(form, "_versionToolTip").GetToolTip(label) == source,
+            Assert(label.Text == ExpectedSource(source) && Field<ToolTip>(form, "_versionToolTip").GetToolTip(label) == source,
                 "The source is not identifiable in " + mode);
             foreach (bool backup in new[] { false, true })
             {
@@ -1109,7 +1113,7 @@ internal static class Checks
         }
         Pick(null, true);
         Call(form, "ValidateReuseDestination", source);
-        Assert(Field<string?>(form, "_reuseSourceFolder") is null && label.Text.Contains(other) &&
+        Assert(Field<string?>(form, "_reuseSourceFolder") is null && label.Text.EndsWith(" game folders available for reuse.") &&
             Field<ToolTip>(form, "_versionToolTip").GetToolTip(label)!.Contains(source) &&
             prefs.GameFolder == target && output.Text == standalone, "Automatic search changed the selected installation or destination");
     }

@@ -267,10 +267,24 @@ public sealed partial class MainForm : Form
         {
             string[] sources = _reuseSourceFolder is { } selected ? [selected]
                 : _discoveredFolders.Concat(KnownFolders()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            _reuseSourceLabel.Text = sources.Length == 0 ? "" : LF("CopyingFrom", string.Join("  ·  ", sources));
+            _reuseSourceLabel.Text = sources.Length switch
+            {
+                0 => "",
+                1 => LF("LocalSource", ShortSourcePath(sources[0])),
+                _ => LF("AvailableSources", sources.Length)
+            };
             hint = string.Join(Environment.NewLine, sources);
         }
         _versionToolTip.SetToolTip(_reuseSourceLabel, hint);
+    }
+
+    private static string ShortSourcePath(string folder)
+    {
+        string path = Path.TrimEndingDirectorySeparator(folder);
+        string? parent = Path.GetDirectoryName(path);
+        string? parentName = Path.GetFileName(parent);
+        if (string.IsNullOrEmpty(parentName)) return path;
+        return Path.Combine("…", parentName, Path.GetFileName(path));
     }
 
     private void UpdateFolderStatus()

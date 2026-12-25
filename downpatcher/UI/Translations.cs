@@ -48,7 +48,11 @@ internal static class UiText
             "Choose a game folder.",
             "Выберите папку игры.",
             "Elige una carpeta del juego."),
-        ["CopyingFrom"] = ("Copying files from… {0}", "Копирование файлов из… {0}", "Copiando archivos de… {0}"),
+        ["LocalSource"] = ("Local source: {0}", "Источник файлов: {0}", "Origen local: {0}"),
+        ["AvailableSources"] = (
+            "{0} game folders available for reuse.",
+            "Доступно папок с файлами игры: {0}.",
+            "Carpetas disponibles para reutilizar archivos: {0}."),
         ["AutoReuse"] = ("Find matching files automatically", "Искать подходящие файлы автоматически", "Buscar archivos compatibles automáticamente"),
         ["ReuseDisabled"] = (
             "File reuse is off in Settings → Game Files.",
