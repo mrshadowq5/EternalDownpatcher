@@ -893,7 +893,7 @@ internal sealed class SnowOverlay : Control
         }
         _flakes ??= Enumerable.Range(0, 240).Select(_ => CreateFlake(Random.Shared)).ToArray();
         float width = size.Width / scale, height = size.Height / scale;
-        int count = Math.Clamp((int)(width * height / 2625), 1, _flakes.Length);
+        int count = Math.Clamp((int)(width * height / 3500), 1, _flakes.Length);
         g.InterpolationMode = InterpolationMode.HighQualityBilinear;
         g.PixelOffsetMode = PixelOffsetMode.Half;
         for (int i = 0; i < count; i++)

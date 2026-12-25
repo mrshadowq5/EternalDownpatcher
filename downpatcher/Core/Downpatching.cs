@@ -129,8 +129,11 @@ public sealed partial class MainForm : Form
         return complete;
     }
 
+    private bool _submittedCurrentMode;
+
     private bool UpdateRequiredFieldsStatus(bool logMissingFields = false)
     {
+        if (logMissingFields) _submittedCurrentMode = true;
         bool downloadAllFiles = _downloadAllFilesRadioButton.Checked;
         List<string> missingFields = [];
         if (_versionComboBox.SelectedItem is null)
@@ -161,6 +164,8 @@ public sealed partial class MainForm : Form
         bool ready = missingFields.Count == 0;
         if (_isRunning && !_isRestoringBackup)
             _requiredFieldsLabel.Text = L(_steamAccessConfirmed ? "SteamSignedInLabel" : "SteamSigningInLabel");
+        else if (!ready && !_submittedCurrentMode)
+            _requiredFieldsLabel.Text = "";
         else if (_upgradeRadioButton.Checked && _versionComboBox.Items.Count == 0 &&
             missingFields.All(key => key is "MissingGameVersion" or "MissingDoomRoot"))
             _requiredFieldsLabel.Text = ""; // The installation status already explains why Upgrade is unavailable.
@@ -777,6 +782,7 @@ public sealed partial class MainForm : Form
     private void DownloadMode_CheckedChanged(object? sender, EventArgs e)
     {
         if (sender is not RadioButton { Checked: true }) return;
+        _submittedCurrentMode = false;
         RefreshDownpatchVersions(logVersionDetails: false);
         ApplyLanguage();
     }

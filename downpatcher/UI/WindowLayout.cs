@@ -31,14 +31,14 @@ public sealed partial class MainForm : Form
         _gameFolderStatusLabel.ForeColor = Color.Red;
         _gameFolderStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
         _gameFolderStatusLabel.AutoEllipsis = true;
-        _reuseSourceLabel.SetBounds(12, 61, 450, 25);
+        _reuseSourceLabel.SetBounds(12, 61, 510, 25);
         var sourceFont = new Font(Font.FontFamily, 8F);
         _reuseSourceLabel.Font = sourceFont;
         _reuseSourceLabel.Disposed += (_, _) => sourceFont.Dispose();
         _reuseSourceLabel.TextAlign = ContentAlignment.MiddleLeft;
         _reuseSourceLabel.AutoEllipsis = true;
         _reuseSourceLabel.UseMnemonic = false;
-        _reuseFilesButton.SetBounds(472, 61, 236, 25);
+        _reuseFilesButton.SetBounds(532, 61, 176, 25);
         _reuseFilesButton.Click += (_, _) => ShowGameFolders(_reuseFilesButton, forReuse: true);
         SetFieldLabel(_versionLabel, "Game Version *", 12, 140);
         SetFieldLabel(_loginLabel, "Steam Account Name *", 160, 160);
@@ -228,14 +228,13 @@ public sealed partial class MainForm : Form
         _closeButton.AccessibleName = language switch { "ru" => "Закрыть", "es" => "Cerrar", _ => "Close" };
         bool standalone = _downloadAllFilesRadioButton.Checked;
         _reuseFilesButton.Text = T(language, "ReuseFilesFrom");
-        string sourceHint = T(language, "ReuseFilesFromHint");
-        _reuseFilesButton.AccessibleDescription = sourceHint;
-        _versionToolTip.SetToolTip(_reuseFilesButton, sourceHint);
         _versionLabel.Text = T(language, standalone ? "GameVersion" : "TargetVersion");
         _versionComboBox.AccessibleName = _versionLabel.Text;
         _loginLabel.Text = T(language, "SteamUsername");
         _passwordLabel.Text = T(language, "SteamPassword");
         _downloadAllFilesRadioButton.Text = T(language, "DownloadAllFiles");
+        _versionToolTip.SetToolTip(_downloadAllFilesRadioButton, L("DownloadAllFilesStatus"));
+        _downloadAllFilesRadioButton.AccessibleDescription = L("DownloadAllFilesStatus");
         _patchExistingRadioButton.Text = T(language, "PatchExistingMode");
         _upgradeRadioButton.Text = T(language, "Upgrade");
         _titleLabel.Text = _downloadAllFilesRadioButton.Checked ? _downloadAllFilesRadioButton.Text
@@ -261,24 +260,29 @@ public sealed partial class MainForm : Form
 
     private void UpdateReuseSource()
     {
-        string hint;
+        string hint = L("ReuseFilesFromHint");
+        string? selected = _userSettings.ReuseGameFiles ? _reuseSourceFolder : null;
         if (!_userSettings.ReuseGameFiles)
         {
             _reuseSourceLabel.Text = hint = L("ReuseDisabled");
         }
+        else if (selected is not null)
+        {
+            _reuseSourceLabel.Text = LF("LocalSource", ShortSourcePath(selected));
+            hint = LF("LocalSource", selected) + Environment.NewLine + hint;
+        }
         else
         {
-            string[] sources = _reuseSourceFolder is { } selected ? [selected]
-                : _discoveredFolders.Concat(KnownFolders()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            _reuseSourceLabel.Text = sources.Length switch
-            {
-                0 => "",
-                1 => LF("LocalSource", ShortSourcePath(sources[0])),
-                _ => LF("AvailableSources", sources.Length)
-            };
-            hint = string.Join(Environment.NewLine, sources);
+            _reuseSourceLabel.Text = "";
+            string[] sources = _discoveredFolders.Concat(KnownFolders()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (sources.Length == 1)
+                hint = LF("LocalSource", sources[0]) + Environment.NewLine + hint;
+            else if (sources.Length > 1)
+                hint = LF("AvailableSources", sources.Length) + Environment.NewLine + hint;
         }
-        _versionToolTip.SetToolTip(_reuseSourceLabel, hint);
+        _versionToolTip.SetToolTip(_reuseSourceLabel, selected);
+        _versionToolTip.SetToolTip(_reuseFilesButton, hint);
+        _reuseFilesButton.AccessibleDescription = hint;
     }
 
     private static string ShortSourcePath(string folder)
@@ -294,7 +298,7 @@ public sealed partial class MainForm : Form
     {
         if (_downloadAllFilesRadioButton.Checked)
         {
-            _gameFolderStatusLabel.Text = L("DownloadAllFilesStatus");
+            _gameFolderStatusLabel.Text = "";
             _versionToolTip.SetToolTip(_gameFolderStatusLabel, null);
         }
         else if (_doomRootFolder is not null && FindPendingVersion(_doomRootFolder) is DownpatchVersion pendingVersion)

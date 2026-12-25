@@ -998,6 +998,13 @@ internal static class Checks
             Call(form, "ApplyLanguage");
             Assert(source.Visible && source.Text == caption && hints.GetToolTip(source) == MainForm.T(language, "ReuseFilesFromHint") &&
                 source.AccessibleDescription == hints.GetToolTip(source), "Wrong file source label or hint in " + language);
+            Assert(TextRenderer.MeasureText(source.Text, source.Font).Width < source.Width &&
+                source.Right == picker.Right, "Reuse button is clipped or misaligned in " + language);
+            var download = Field<RadioButton>(form, "_downloadAllFilesRadioButton");
+            Assert(Field<Label>(form, "_gameFolderStatusLabel").Text == "" &&
+                hints.GetToolTip(download) == MainForm.T(language, "DownloadAllFilesStatus") &&
+                download.AccessibleDescription == hints.GetToolTip(download),
+                "The separate download explanation should be on the mode tooltip in " + language);
             Assert(picker.Visible && picker.Text == MainForm.T(language, "ChooseFolder") && !output.ReadOnly &&
                 output.Parent!.Right < picker.Left && versionLabel.Text == MainForm.T(language, "GameVersion"),
                 "The standalone destination is not separate from the source in " + language);
@@ -1052,14 +1059,18 @@ internal static class Checks
         typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { other });
         Call(form, "UpdateReuseSource");
         string ExpectedSource(string path) => "Local source: " + Path.Combine("…", Path.GetFileName(scratch), Path.GetFileName(path));
-        Assert(label.Text == ExpectedSource(other), "Automatic discovery should show the short source path");
+        var sourceButton = Field<Button>(form, "_reuseFilesButton");
+        string SourceHint() => Field<ToolTip>(form, "_versionToolTip").GetToolTip(sourceButton) ?? "";
+        Assert(label.Text == "" && SourceHint().Contains(other), "Automatic discovery should put the source path in the tooltip");
         typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { other, source });
         Call(form, "UpdateReuseSource");
-        Assert(label.Text == "2 game folders available for reuse.", "Multiple sources should show the 2.0 folder count");
+        Assert(label.Text == "" && SourceHint().Contains("2 game folders available for reuse.") &&
+            sourceButton.AccessibleDescription == SourceHint(), "The source count should appear only in the button hint");
         void Pick(string? path, bool forReuse) => WaitForUiTask((Task)Call(form, "ChooseGameFolderAsync", path, forReuse)!);
         Pick(source, true);
         Assert(output.Text == standalone && Field<string?>(form, "_doomRootFolder") is null &&
-            Field<object?>(form, "_installedVersion") is null && label.Text == ExpectedSource(source),
+            Field<object?>(form, "_installedVersion") is null && label.Text == ExpectedSource(source) &&
+            SourceHint().Contains(source) && !SourceHint().Contains("folders available"),
             "The standalone source became a game or download destination");
         Field<RadioButton>(form, "_upgradeRadioButton").Checked = true;
         Assert(output.Text == "" && !combo.Enabled, "An optional source was used as the upgrade target");
@@ -1113,8 +1124,8 @@ internal static class Checks
         }
         Pick(null, true);
         Call(form, "ValidateReuseDestination", source);
-        Assert(Field<string?>(form, "_reuseSourceFolder") is null && label.Text.EndsWith(" game folders available for reuse.") &&
-            Field<ToolTip>(form, "_versionToolTip").GetToolTip(label)!.Contains(source) &&
+        Assert(Field<string?>(form, "_reuseSourceFolder") is null && label.Text == "" && SourceHint().Contains(" game folders available for reuse.") &&
+            string.IsNullOrEmpty(Field<ToolTip>(form, "_versionToolTip").GetToolTip(label)) &&
             prefs.GameFolder == target && output.Text == standalone, "Automatic search changed the selected installation or destination");
     }
 
@@ -1134,7 +1145,7 @@ internal static class Checks
             !(bool)Call(form, "UpdateRequiredFieldsStatus", false)!,
             "Upgrade without a game folder must remain blocked without a misleading fields warning");
         password.Clear();
-        Assert(fields.Text == MainForm.T("en", "RequiredFieldsMissing"), "Upgrade hid a missing Steam password");
+        Assert(fields.Text == "", "Upgrade displayed a missing password warning before submission");
         password.Text = "fixture-password";
         Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
         typeof(MainForm).GetField("_doomRootFolder", Hidden)!.SetValue(form, scratch);
@@ -1228,14 +1239,15 @@ internal static class Checks
             return log.Text[previousLength..].TrimEnd();
         }
 
-        Assert(status.Text == warning, "The required-fields warning was missing on startup");
+        Assert(status.Text == "", "A required-fields warning appeared on startup");
         string startupLog = log.Text;
         username.Text = "fixture-user";
-        Assert(status.Text == warning, "The warning disappeared before a password was entered");
+        Assert(status.Text == "", "Typing the username triggered a premature warning");
         password.Text = "  ";
-        Assert(status.Text == warning, "The form accepted a field containing only spaces");
+        Assert(status.Text == "" && !(bool)Call(form, "UpdateRequiredFieldsStatus", false)!,
+            "Whitespace should be invalid without a warning before submission");
         Assert(log.Text == startupLog, "Typing in the form added a validation message to the log");
-        Assert(SubmitIncompleteForm().EndsWith("* Missing: Steam password") && !log.Text.Contains(username.Text),
+        Assert(SubmitIncompleteForm().EndsWith("* Missing: Steam password") && status.Text == warning && !log.Text.Contains(username.Text),
             "Submitting the form should log the missing field without printing the account name");
         password.Text = "fixture-password";
         Assert(status.Text == "Ready", "The download still showed a warning after both Steam fields were filled in");
@@ -1257,7 +1269,7 @@ internal static class Checks
         password.Text = "fixture-password";
         settings.Language = "en";
         Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
-        Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder"),
+        Assert(status.Text == "" && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder") && status.Text == warning,
             "Downpatch should ask for the game folder after the Steam fields are filled in");
         Assert(output.ReadOnly && output.Text == "" && Field<Label>(form, "_folderLabel").Text == "Game folder to downpatch",
             "Downpatch with backups should only show the installation folder");
@@ -1268,12 +1280,12 @@ internal static class Checks
         Call(form, "ApplyLanguage");
         Assert(Field<Label>(form, "_folderLabel").Text == "Game folder to downpatch (no backup)",
             "Direct updates must identify both the installation and the missing backup");
-        Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder"),
+        Assert(status.Text == "" && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder") && status.Text == warning,
             "A direct update should ask for just the missing game folder");
         Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
         Assert(!output.ReadOnly && output.Text == scratch, "Mode switch lost the standalone download folder");
         output.Clear();
-        Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: download folder"),
+        Assert(status.Text == "" && SubmitIncompleteForm().EndsWith("* Missing: download folder") && status.Text == warning,
             "An empty standalone folder should still be required");
         output.Text = scratch;
         Call(form, "SetRunningState", true);
