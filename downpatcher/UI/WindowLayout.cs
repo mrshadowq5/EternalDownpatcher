@@ -32,6 +32,9 @@ public sealed partial class MainForm : Form
         _gameFolderStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
         _gameFolderStatusLabel.AutoEllipsis = true;
         _reuseSourceLabel.SetBounds(12, 61, 450, 25);
+        var sourceFont = new Font(Font.FontFamily, 8F);
+        _reuseSourceLabel.Font = sourceFont;
+        _reuseSourceLabel.Disposed += (_, _) => sourceFont.Dispose();
         _reuseSourceLabel.TextAlign = ContentAlignment.MiddleLeft;
         _reuseSourceLabel.AutoEllipsis = true;
         _reuseSourceLabel.UseMnemonic = false;
