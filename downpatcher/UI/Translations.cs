@@ -45,17 +45,17 @@ internal static class UiText
             "No se pudo verificar esta copia. Comprueba los archivos y los manifiestos locales de Steam o descarga una copia independiente."),
         ["CreateSeparate"] = ("Create a separate copy", "Создать отдельную копию", "Crear una copia independiente"),
         ["ChooseInstallation"] = (
-            "Found {0} installations. Choose a game folder.",
-            "Найдено установок: {0}. Выберите папку игры.",
-            "Instalaciones encontradas: {0}. Elige una carpeta."),
+            "Choose a game folder.",
+            "Выберите папку игры.",
+            "Elige una carpeta del juego."),
         ["SingleSource"] = (
-            "Automatic file reuse (1 game folder found)",
-            "Автопоиск файлов (найдена одна папка игры)",
-            "Búsqueda automática de archivos (1 carpeta encontrada)"),
+            "1 folder found",
+            "Найдена 1 папка",
+            "1 carpeta encontrada"),
         ["AvailableSources"] = (
-            "Automatic file reuse ({0} game folders found)",
-            "Автопоиск файлов (найдено папок игры — {0})",
-            "Búsqueda automática de archivos ({0} carpetas encontradas)"),
+            "{0} folders found",
+            "Найдено папок: {0}",
+            "{0} carpetas encontradas"),
         ["AutoReuse"] = ("Find matching files automatically", "Искать подходящие файлы автоматически", "Buscar archivos compatibles automáticamente"),
         ["ReuseDisabled"] = (
             "File reuse is off in Settings → Game Files.",
