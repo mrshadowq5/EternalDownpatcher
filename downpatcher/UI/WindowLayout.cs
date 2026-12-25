@@ -39,6 +39,12 @@ public sealed partial class MainForm : Form
         _reuseSourceLabel.AutoEllipsis = true;
         _reuseSourceLabel.UseMnemonic = false;
         _reuseFilesButton.SetBounds(532, 61, 176, 25);
+        _gameFolderStatusLabel.TextChanged += (_, _) =>
+        {
+            bool hasStatus = _gameFolderStatusLabel.Text.Length != 0;
+            _gameFolderStatusLabel.Visible = hasStatus;
+            _reuseSourceLabel.Top = _reuseFilesButton.Top - (hasStatus ? 0 : LogicalToDeviceUnits(8));
+        };
         _reuseFilesButton.Click += (_, _) => ShowGameFolders(_reuseFilesButton, forReuse: true);
         SetFieldLabel(_versionLabel, "Game Version *", 12, 140);
         SetFieldLabel(_loginLabel, "Steam Account Name *", 160, 160);
