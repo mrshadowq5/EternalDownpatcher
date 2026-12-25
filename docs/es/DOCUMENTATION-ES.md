@@ -14,7 +14,7 @@ Necesitas Windows 10 u 11 (x64), [.NET 10 Desktop Runtime (x64)](https://dotnet.
 2. Extrae todo el ZIP en una carpeta aparte. Mantén juntos el ejecutable, las bibliotecas y las subcarpetas.
 3. Ejecuta `EternalDownpatcher.exe`. El programa descargará DepotDownloader si lo necesita.
 
-Para cambiar el idioma, pulsa el engranaje, abre **Appearance → Application language**, selecciona **Español** y pulsa **OK**.
+Para cambiar el idioma, pulsa el engranaje, abre **General → Application language**, selecciona **Español** y pulsa **OK**.
 
 #### Elige un modo
 
@@ -27,11 +27,13 @@ Para cambiar el idioma, pulsa el engranaje, abre **Appearance → Application la
 ## Descarga una copia aparte
 
 1. Elige **Descargar todo** y la **Versión del juego** que quieras. Puedes hacerlo aunque aún no tengas el juego instalado.
-2. Elige una **Carpeta de descarga** vacía para esa copia. Introduce tu nombre de cuenta y contraseña de Steam, pulsa **Descargar** y confirma el acceso si te lo pide Steam Guard.
-3. Espera al mensaje de que la descarga ha terminado. El programa comprueba los archivos de esa versión y crea `steam_appid.txt`.
-4. Deja Steam abierto con la cuenta que tiene el juego y ejecuta `DOOMEternalx64vk.exe` desde la carpeta de descarga. También puedes añadir ese ejecutable a tu biblioteca como juego ajeno a Steam.
+2. Elige una **Carpeta de descarga** vacía para la nueva copia.
+3. Si ya tienes el juego, puedes pulsar **Reutilizar archivos de…** y elegir una instalación existente. El programa copia los archivos que coincidan a la carpeta de descarga y conserva los originales.
+4. Introduce tu nombre de cuenta y contraseña de Steam, pulsa **Descargar** y confirma el acceso si te lo pide Steam Guard.
+5. Espera al mensaje de que la descarga ha terminado. El programa comprueba los archivos de esa versión y crea `steam_appid.txt`.
+6. Deja Steam abierto con la cuenta que tiene el juego y ejecuta `DOOMEternalx64vk.exe` desde la carpeta de descarga. También puedes añadir ese ejecutable a tu biblioteca como juego ajeno a Steam.
 
-Si el programa encuentra la versión elegida, pulsa **Abrir esta carpeta** para usar esa copia o **Crear una copia independiente** para continuar la descarga.
+Pulsa **Verificar y abrir carpeta** para comprobar una copia existente. El programa comprueba el tamaño y el SHA-1 de cada archivo necesario con los manifiestos locales de Steam sin iniciar sesión ni modificar archivos. Si faltan manifiestos o falla la verificación, la carpeta no se abrirá. Elige **Crear una copia independiente** para descargar el juego en otra carpeta.
 
 Para reanudar una descarga interrumpida, elige **la misma versión y la misma carpeta**. Si el registro indica que hay un archivo inesperado, guárdalo en otro sitio o empieza la descarga en otra carpeta vacía.
 
@@ -41,12 +43,14 @@ Para reanudar una descarga interrumpida, elige **la misma versión y la misma ca
 
 Cierra el juego y espera a que Steam termine las actualizaciones pendientes. Reserva espacio para la descarga temporal y la copia de seguridad. El programa gestiona la carpeta temporal automáticamente.
 
-1. Elige **Aplicar parche** o **Actualizar** y pulsa **Seleccionar carpeta de DOOM Eternal**. Revisa la ruta y la versión. Si falta tu instalación, pulsa **Elegir otra carpeta…** y selecciona la que contiene `DOOMEternalx64vk.exe`.
-2. Selecciona la **Versión del juego**. **Aplicar parche** muestra las versiones anteriores y **Actualizar** las posteriores.
-3. Introduce el nombre de tu cuenta de Steam y la contraseña. Pulsa **Aplicar downgrade** o **Actualizar**, revisa la versión actual y la de destino y confirma.
+1. Elige **Aplicar parche** o **Actualizar**. El programa modificará el juego en la carpeta indicada. Si la ruta está vacía, pulsa **Elegir carpeta…**. Para cambiar de instalación, pulsa **Cambiar carpeta…**. Selecciona la carpeta que contiene `DOOMEternalx64vk.exe`. Para crear una copia aparte, usa **Descargar todo**.
+2. Selecciona la **Versión de destino** y comprueba el cambio en la parte superior, por ejemplo, de **4.1** a **1.1**. Para copiar archivos compatibles de otra instalación, pulsa **Reutilizar archivos de…**. La ruta del juego de abajo no cambiará.
+3. Introduce el nombre de tu cuenta de Steam y la contraseña. Pulsa **Aplicar parche** o **Actualizar**, revisa la versión actual y la de destino y confirma.
 4. Espera al mensaje de finalización. Si las copias de seguridad están activadas, el programa verifica la descarga, vuelve a comprobar la versión instalada, guarda los archivos que va a reemplazar y aplica el parche.
 
-**Validar archivos** pide a DepotDownloader una comprobación adicional que puede alargar la descarga. En una actualización directa está siempre activada. En el modo Descargar todo la casilla está desactivada. Durante una descarga o un parche, el botón principal se pone rojo y cambia a **Cancelar**. Si lo pulsas, espera a que el registro confirme la cancelación.
+EternalDownpatcher siempre comprueba los archivos con los manifiestos de Steam. DepotDownloader también verifica los archivos existentes al aplicar un parche directamente en la carpeta del juego, reanudar o repetir una descarga en la misma carpeta o volver a descargar archivos dañados.
+
+Durante una descarga o un parche, el botón principal cambia a **Cancelar**. En el tema oscuro, también se pone rojo. Si lo pulsas, espera a que el registro confirme la cancelación.
 
 > [!WARNING]
 > Si desactivas **Crear una copia de seguridad antes de aplicar el parche**, el programa modificará directamente la carpeta del juego. Si se interrumpe la operación, repítela con la misma carpeta y versión de destino y con las copias desactivadas. Una vez terminada, ya no podrás restaurar las copias anteriores de esa instalación.
@@ -64,8 +68,7 @@ Introduce el nombre de cuenta con el que inicias sesión en Steam. El nombre pú
 Pulsa el engranaje para abrir **Configuración**. Pulsa **OK** para guardar los cambios. La configuración se guarda en `%APPDATA%\EternalDownpatcher\settings.json`.
 
 - En **Archivos del juego** puedes configurar las [copias de seguridad](#support) y la [reutilización de archivos](#reuse). Las opciones **Crear una copia de seguridad antes de aplicar el parche** y **Reutilizar los archivos del juego instalado** están activadas de forma predeterminada.
-- **General** permite recordar por separado la carpeta del juego y el nombre de la cuenta de Steam. Activa **Recordar la carpeta del juego** para conservar las carpetas seleccionadas entre sesiones.
-- **Apariencia** permite cambiar el **Idioma de la aplicación**. Del 15 de diciembre al 7 de enero, la casilla con el copo de nieve activa o desactiva la nieve. Para cambiar el tema, pulsa el sol o la luna en la ventana principal.
+- En **General** puedes elegir el **Idioma de la aplicación** y decidir por separado si quieres recordar la carpeta del juego y el nombre de la cuenta de Steam. Del 15 de diciembre al 7 de enero, la casilla con el copo de nieve activa o desactiva la nieve. Para cambiar el tema, pulsa el sol o la luna en la ventana principal.
 - **Info** muestra la versión del programa y los enlaces a GitHub y Discord.
 
 <a id="reuse"></a>
@@ -73,6 +76,8 @@ Pulsa el engranaje para abrir **Configuración**. Pulsa **OK** para guardar los 
 ## Reutilización de archivos
 
 #### Reutilizar los archivos del juego instalado
+
+En los tres modos, **Reutilizar archivos de…** elige la primera carpeta en la que se buscarán archivos compatibles. El campo inferior indica el destino. **Descargar todo** crea una copia allí. **Aplicar parche** y **Actualizar** modifican el juego de esa carpeta. Usa carpetas separadas. Para quitar la preferencia, elige **Reutilizar archivos de… → Buscar archivos compatibles automáticamente**.
 
 El programa busca instalaciones en las bibliotecas de Steam y en las carpetas conocidas. Compara los tamaños y los hashes SHA-1 de los archivos con los manifiestos de Steam de la versión elegida. Puede combinar archivos de varias copias y descargar el resto. El **Registro** indica cuántos datos se han reutilizado. Para crear una copia independiente necesitas espacio para el juego completo.
 

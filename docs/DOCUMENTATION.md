@@ -25,11 +25,13 @@ You need Windows 10 or 11 (x64), the [.NET 10 Desktop Runtime (x64)](https://dot
 ## Download a separate copy
 
 1. Choose **Download All Files** and pick a **Game Version**. This works even if you haven't installed the game yet.
-2. Choose an empty **Download Folder** for this copy. Enter your Steam account name and password, click **Download** and complete any Steam Guard prompt.
-3. Wait for the completion message. The app checks the downloaded files against the selected version and creates `steam_appid.txt`.
-4. Keep Steam running and signed in to the account that owns the game. Run `DOOMEternalx64vk.exe` from the download folder. You can also add that executable to your Steam library as a non-Steam game.
+2. Choose an empty **Download Folder** for the new copy.
+3. If you already have the game, you can click **Reuse files from…** and select an existing installation. The app copies matching files into the download folder and leaves the originals in place.
+4. Enter your Steam account name and password, click **Download** and complete any Steam Guard prompt.
+5. Wait for the completion message. The app checks the downloaded files against the selected version and creates `steam_appid.txt`.
+6. Keep Steam running and signed in to the account that owns the game. Run `DOOMEternalx64vk.exe` from the download folder. You can also add that executable to your Steam library as a non-Steam game.
 
-If the app finds the selected version, choose **Open this folder** to use that copy or **Create a separate copy** to continue the download.
+Choose **Verify and open folder** to check an existing copy. The app checks every required file's size and SHA-1 against local Steam manifests without signing in or changing any files. If manifests are missing or verification fails, the folder stays closed. Choose **Create a separate copy** to download the game to another folder.
 
 To resume an interrupted download, pick **the same version and the same folder**. If the log names an unexpected file, move that file somewhere you want to keep it, or start in another empty folder.
 
@@ -39,12 +41,14 @@ To resume an interrupted download, pick **the same version and the same folder**
 
 Close the game and let Steam finish any updates. Leave space for the temporary download and a backup. The app manages the temporary folder automatically.
 
-1. Choose **Downpatch** or **Upgrade** and click **Select game folder**. Check the detected path and version. If your copy is missing, click **Choose another folder…** and select the folder containing `DOOMEternalx64vk.exe`.
-2. Choose a **Game Version**. Downpatch lists older builds. Upgrade lists newer builds.
+1. Choose **Downpatch** or **Upgrade**. The app will change the game in the folder shown. If the path is empty, click **Choose folder…**. To switch installations, click **Change folder…**. Select the folder containing `DOOMEternalx64vk.exe`. For a separate copy, use **Download All Files**.
+2. Select the **Target version** and check the change at the top of the window, for example **Installed version 4.1 → Target version 1.1**. To copy matching files from a different installation, use **Reuse files from…** above. The game folder below stays selected.
 3. Enter your Steam account name and password. Click **Downpatch** or **Upgrade** and confirm the current and target versions.
 4. Wait for the completion message. With backups enabled, the app verifies the download, checks the installed version again, backs up the affected files and applies the patch.
 
-**Validate files** asks DepotDownloader to run an extra check, which can take longer. It stays on for direct updates. In Download All Files mode the checkbox is disabled. During a download or patch, the main button turns red and changes to **Cancel**. After clicking it, wait for the log to confirm cancellation.
+EternalDownpatcher always checks files against Steam manifests. DepotDownloader also validates existing files when patching the game folder directly, resuming or repeating a download in the same folder, or downloading files again to repair them.
+
+During a download or patch, the main button changes to **Cancel**. In the dark theme, it also turns red. After clicking it, wait for the log to confirm cancellation.
 
 > [!WARNING]
 > With **Back up files before patching** off, the app writes directly to the game folder. If interrupted, repeat the operation with the same folder and target version, keeping backups off. Once it finishes, earlier backups can no longer restore this installation.
@@ -62,8 +66,7 @@ Use the account name you type when signing in to Steam. Your public profile name
 Click the gear icon to open **Settings**. Click **OK** to save changes. Preferences are stored in `%APPDATA%\EternalDownpatcher\settings.json`.
 
 - **Game Files** controls [backups](#support) and [file reuse](#reuse). **Back up files before patching** and **Reuse installed game files** are on by default.
-- **General** lets you remember the game folder and Steam account name independently. Enable **Remember game folder** to keep selected folders available across sessions.
-- **Appearance** lets you change **Application language**. The snowflake toggles falling snow from December 15 through January 7. Use the sun or moon on the main window to switch themes.
+- In **General**, choose the **Application language** and decide whether to remember the game folder and Steam account name separately. The snowflake toggles falling snow from December 15 through January 7. Use the sun or moon on the main window to switch themes.
 - **Info** shows the app version and links to GitHub and Discord.
 
 <a id="reuse"></a>
@@ -71,6 +74,8 @@ Click the gear icon to open **Settings**. Click **OK** to save changes. Preferen
 ## File reuse
 
 #### Reuse installed game files
+
+In all three modes, **Reuse files from…** selects the first folder to check for matching files. The lower field is the destination. **Download All Files** creates a copy there. **Downpatch** and **Upgrade** modify the game there. Keep the two folders separate. To clear the preferred source, choose **Reuse files from… → Find matching files automatically**.
 
 The app looks in Steam libraries and known game folders. It checks sizes and SHA-1 hashes against the target Steam manifests, combines matching files from multiple copies and downloads the rest. **Output Log** shows how much data the app reused. A separate copy still needs space for the entire game.
 
