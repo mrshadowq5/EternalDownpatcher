@@ -26,14 +26,17 @@ public sealed partial class MainForm : Form
         _appUpdateButton.Click += AppUpdateButton_Click;
         _appUpdateButton.Visible = false;
 
-        _gameFolderStatusLabel.SetBounds(12, 39, 455, 22);
+        _gameFolderStatusLabel.SetBounds(12, 37, 696, 22);
         _gameFolderStatusLabel.Text = "Doom Eternal root folder has not been selected.";
         _gameFolderStatusLabel.ForeColor = Color.Red;
         _gameFolderStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
         _gameFolderStatusLabel.AutoEllipsis = true;
-        _selectGameFolderButton.SetBounds(472, 53, 236, 25);
-        _selectGameFolderButton.Text = "Select DOOM Eternal Folder";
-        _selectGameFolderButton.Click += SelectGameFolderButton_Click;
+        _reuseSourceLabel.SetBounds(12, 61, 450, 25);
+        _reuseSourceLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _reuseSourceLabel.AutoEllipsis = true;
+        _reuseSourceLabel.UseMnemonic = false;
+        _reuseFilesButton.SetBounds(472, 61, 236, 25);
+        _reuseFilesButton.Click += (_, _) => ShowGameFolders(_reuseFilesButton, forReuse: true);
         SetFieldLabel(_versionLabel, "Game Version *", 12, 140);
         SetFieldLabel(_loginLabel, "Steam Account Name *", 160, 160);
         SetFieldLabel(_passwordLabel, "Steam Password *", 330, 160);
@@ -46,6 +49,7 @@ public sealed partial class MainForm : Form
         _versionComboBox.SelectedIndexChanged += (_, _) =>
         {
             _versionToolTip.SetToolTip(_versionComboBox, GetSelectedVersion()?.DisplayName ?? "");
+            if (!_isRunning && !_downloadAllFilesRadioButton.Checked) UpdateFolderStatus();
             UpdateRequiredFieldsStatus();
         };
         _steamUsernameTextBox.AutoSize = false;
@@ -61,11 +65,11 @@ public sealed partial class MainForm : Form
         _folderLabel.Font = new Font(Font, FontStyle.Bold);
         _folderLabel.SetBounds(12, 155, 590, 20);
         _downpatchFolderTextBox.AutoSize = false;
-        _downpatchFolderTextBox.SetBounds(12, 178, 642, 21);
+        _downpatchFolderTextBox.SetBounds(12, 178, 536, 21);
         _downpatchFolderTextBox.Text = GetDefaultDownloadFolder();
         _downpatchFolderTextBox.TextChanged += (_, _) => UpdateRequiredFieldsStatus();
-        _selectDownpatchFolderButton.SetBounds(674, 176, 34, 26);
-        _selectDownpatchFolderButton.Click += SelectDownpatchFolderButton_Click;
+        _selectDestinationButton.SetBounds(560, 176, 148, 26);
+        _selectDestinationButton.Click += SelectDestinationButton_Click;
         _startButton.SetBounds(12, 216, 104, 34);
         _startButton.Text = "Downpatch";
         _startButton.Font = new Font(Font, FontStyle.Bold);
@@ -114,12 +118,12 @@ public sealed partial class MainForm : Form
         _openOutputFolderButton.Click += OpenOutputFolderButton_Click;
         Controls.AddRange([
             _titleLabel, _appUpdateButton, _themeToggleButton, _settingsButton,
-            _gameFolderStatusLabel, _selectGameFolderButton,
+            _gameFolderStatusLabel, _reuseSourceLabel, _reuseFilesButton,
             _versionLabel, _loginLabel, _passwordLabel, _versionComboBox,
             new InputFrame(_steamUsernameTextBox, _loginLabel),
             new InputFrame(_steamPasswordTextBox, _passwordLabel),
             _requiredFieldsLabel, _folderLabel, new InputFrame(_downpatchFolderTextBox, _folderLabel),
-            _selectDownpatchFolderButton, _startButton, _downloadModePanel,
+            _selectDestinationButton, _startButton, _downloadModePanel,
             _consoleLabel, _copyLogButton, _consoleBox, _restoreProgressBar,
             _restoreBackupButton, _openOutputFolderButton
         ]);
@@ -219,8 +223,12 @@ public sealed partial class MainForm : Form
         string language = string.IsNullOrWhiteSpace(_userSettings.Language) ? "en" : _userSettings.Language;
         _minimizeButton.AccessibleName = language switch { "ru" => "Свернуть", "es" => "Minimizar", _ => "Minimize" };
         _closeButton.AccessibleName = language switch { "ru" => "Закрыть", "es" => "Cerrar", _ => "Close" };
-        _selectGameFolderButton.Text = T(language, "SelectGameFolder");
-        _versionLabel.Text = T(language, "GameVersion");
+        bool standalone = _downloadAllFilesRadioButton.Checked;
+        _reuseFilesButton.Text = T(language, "ReuseFilesFrom");
+        string sourceHint = T(language, "ReuseFilesFromHint");
+        _reuseFilesButton.AccessibleDescription = sourceHint;
+        _versionToolTip.SetToolTip(_reuseFilesButton, sourceHint);
+        _versionLabel.Text = T(language, standalone ? "GameVersion" : "TargetVersion");
         _versionComboBox.AccessibleName = _versionLabel.Text;
         _loginLabel.Text = T(language, "SteamUsername");
         _passwordLabel.Text = T(language, "SteamPassword");
@@ -232,7 +240,8 @@ public sealed partial class MainForm : Form
         _consoleLabel.Text = T(language, "OutputLog");
         _copyLogButton.AccessibleName = T(language, "CopyLog");
         _versionToolTip.SetToolTip(_copyLogButton, _copyLogButton.AccessibleName);
-        SetButtonHint(_selectDownpatchFolderButton, T(language, _downloadAllFilesRadioButton.Checked ? "ChooseFolder" : "SelectGameFolder"));
+        _selectDestinationButton.Text = L(!standalone && _doomRootFolder is not null ? "ChangeFolder" : "ChooseFolder");
+        _versionToolTip.SetToolTip(_selectDestinationButton, L(standalone ? "DownloadFolder" : "SelectGameFolder"));
         _restoreBackupButton.Text = T(language, "RestoreBackup");
         SetButtonHint(_restoreBackupButton, T(language, "RestoreHint"));
         SetButtonHint(_openOutputFolderButton, T(language, "OpenFolder"));
@@ -241,19 +250,44 @@ public sealed partial class MainForm : Form
         UpdateThemeToggleHint();
         UpdateActionButton();
         UpdateSeasonControls();
-        ApplyThemeToControl(_selectGameFolderButton, GetThemePalette(_isDarkTheme), _isDarkTheme);
-        if (_downloadAllFilesRadioButton.Checked)
+        UpdateBackupMode();
+        UpdateReuseSource();
+        UpdateFolderStatus();
+        UpdateRequiredFieldsStatus();
+    }
+
+    private void UpdateReuseSource()
+    {
+        string hint;
+        if (!_userSettings.ReuseGameFiles)
         {
-            string[] sources = _userSettings.ReuseGameFiles
-                ? _discoveredFolders.Append(_doomRootFolder ?? "").Where(p => p.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
-                : [];
-            _gameFolderStatusLabel.Text = sources.Length switch
+            _reuseSourceLabel.Text = hint = L("ReuseDisabled");
+        }
+        else if (_reuseSourceFolder is { } selected)
+        {
+            _reuseSourceLabel.Text = LF("ReuseFrom", selected);
+            hint = selected;
+        }
+        else
+        {
+            string[] sources = _discoveredFolders.Concat(KnownFolders()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            _reuseSourceLabel.Text = sources.Length switch
             {
-                0 => T(language, "DownloadAllFilesStatus"),
-                1 => LF("ReuseFrom", ShortSourcePath(sources[0])),
+                0 => L("AutoReuse"),
+                1 => L("SingleSource"),
                 _ => LF("AvailableSources", sources.Length)
             };
-            _versionToolTip.SetToolTip(_gameFolderStatusLabel, string.Join(Environment.NewLine, sources));
+            hint = sources.Length > 0 ? string.Join(Environment.NewLine, sources) : L("ReuseFilesFromHint");
+        }
+        _versionToolTip.SetToolTip(_reuseSourceLabel, hint);
+    }
+
+    private void UpdateFolderStatus()
+    {
+        if (_downloadAllFilesRadioButton.Checked)
+        {
+            _gameFolderStatusLabel.Text = L("DownloadAllFilesStatus");
+            _versionToolTip.SetToolTip(_gameFolderStatusLabel, null);
         }
         else if (_doomRootFolder is not null && FindPendingVersion(_doomRootFolder) is DownpatchVersion pendingVersion)
         {
@@ -261,7 +295,7 @@ public sealed partial class MainForm : Form
         }
         else if (_doomRootFolder is null)
         {
-            _gameFolderStatusLabel.Text = _discoveredFolders.Length > 1 ? LF("ChooseInstallation", _discoveredFolders.Length) : T(language, "RootNotSelected");
+            _gameFolderStatusLabel.Text = _discoveredFolders.Length > 1 ? LF("ChooseInstallation", _discoveredFolders.Length) : L("RootNotSelected");
         }
         else if (_upgradeRadioButton.Checked && _versionComboBox.Items.Count == 0)
         {
@@ -269,25 +303,16 @@ public sealed partial class MainForm : Form
         }
         else if (_installedVersion is not null)
         {
-            _gameFolderStatusLabel.Text = string.Format(T(language, "RootSelected"), _installedVersion.DisplayName) + "  ·  " + ShortSourcePath(_doomRootFolder);
+            _gameFolderStatusLabel.Text = GetSelectedVersion() is { } target
+                ? LF("VersionChange", _installedVersion.DisplayName, target.DisplayName)
+                : LF("RootSelected", _installedVersion.DisplayName);
         }
         else
         {
-            _gameFolderStatusLabel.Text = T(language, "RootSelectedButVersionNotDetected");
+            _gameFolderStatusLabel.Text = L("RootSelectedButVersionNotDetected");
         }
 
         if (!_downloadAllFilesRadioButton.Checked) _versionToolTip.SetToolTip(_gameFolderStatusLabel, _doomRootFolder);
-        UpdateBackupMode();
-        UpdateRequiredFieldsStatus();
-    }
-
-    private static string ShortSourcePath(string folder)
-    {
-        string path = Path.TrimEndingDirectorySeparator(folder);
-        string? parent = Path.GetDirectoryName(path);
-        string? parentName = Path.GetFileName(parent);
-        if (string.IsNullOrEmpty(parentName)) return path;
-        return Path.Combine("…", parentName, Path.GetFileName(path));
     }
 
     internal static string T(string language, string key) => UiText.Get(language, key);

@@ -48,10 +48,23 @@ internal static class UiText
             "Found {0} installations. Choose a game folder.",
             "Найдено установок: {0}. Выберите папку игры.",
             "Instalaciones encontradas: {0}. Elige una carpeta."),
+        ["SingleSource"] = (
+            "Automatic file reuse (1 game folder found)",
+            "Автопоиск файлов (найдена одна папка игры)",
+            "Búsqueda automática de archivos (1 carpeta encontrada)"),
         ["AvailableSources"] = (
-            "{0} game folders available for reuse.",
-            "Доступно папок с файлами игры: {0}.",
-            "Carpetas disponibles para reutilizar archivos: {0}."),
+            "Automatic file reuse ({0} game folders found)",
+            "Автопоиск файлов (найдено папок игры — {0})",
+            "Búsqueda automática de archivos ({0} carpetas encontradas)"),
+        ["AutoReuse"] = ("Find matching files automatically", "Искать подходящие файлы автоматически", "Buscar archivos compatibles automáticamente"),
+        ["ReuseDisabled"] = (
+            "File reuse is off in Settings → Game Files.",
+            "Использование файлов отключено в настройках → Файлы игры.",
+            "La reutilización está desactivada en Configuración → Archivos del juego."),
+        ["ReuseFolderConflict"] = (
+            "Choose a separate source folder in “Reuse files from…” or switch to automatic search. The source and destination cannot be the same or inside one another.",
+            "Нажмите «Использовать файлы из…» и выберите другую папку или автоматический поиск. Источник и назначение не должны совпадать или находиться друг в друге.",
+            "Elige otra carpeta en «Reutilizar archivos de…» o usa la búsqueda automática. El origen y el destino deben ser carpetas distintas y ninguna puede estar dentro de la otra."),
         ["ReuseNote"] = (
             "Checks known game folders before downloading from Steam.",
             "Проверяет известные папки игры перед загрузкой из Steam.",
@@ -62,7 +75,7 @@ internal static class UiText
             "Search all local drives",
             "Искать на всех локальных дисках при загрузке и откате",
             "Buscar en todos los discos locales al descargar o revertir"),
-        ["ReuseFrom"] = ("Local source: {0}", "Источник файлов: {0}", "Origen local: {0}"),
+        ["ReuseFrom"] = ("Copy files from  {0}", "Копировать файлы из  {0}", "Copiar archivos de  {0}"),
         ["CheckingOutputFolder"] = (
             "Checking the destination folder…",
             "Проверяем папку назначения…",
@@ -122,7 +135,13 @@ internal static class UiText
             "GitHub всё ещё ограничивает проверку обновлений. Повторите проверку после {0:G} по местному времени.",
             "GitHub sigue limitando la comprobación. Vuelve a comprobar después de {0:G} (hora local)."),
         ["SelectGameFolder"] = ("Select game folder", "Выбрать папку DOOM Eternal", "Seleccionar carpeta de DOOM Eternal"),
+        ["ReuseFilesFrom"] = ("Reuse files from…", "Использовать файлы из…", "Reutilizar archivos de…"),
+        ["ReuseFilesFromHint"] = (
+            "Choose another game folder to copy matching files from first. This leaves the destination below unchanged.",
+            "Выберите папку, откуда в первую очередь копировать подходящие файлы. Путь назначения внизу останется прежним.",
+            "Elige la carpeta de la que se copiarán primero los archivos compatibles. La ruta de destino de abajo no cambiará."),
         ["GameVersion"] = ("Game Version *", "Версия игры *", "Versión del juego *"),
+        ["TargetVersion"] = ("Target version *", "Целевая версия *", "Versión de destino *"),
         ["SteamUsername"] = ("Steam Account Name *", "Логин Steam *", "Nombre de cuenta Steam *"),
         ["SteamPassword"] = ("Steam Password *", "Пароль Steam *", "Contraseña de Steam *"),
         ["SettingsSaveFailed"] = (
@@ -149,10 +168,10 @@ internal static class UiText
             "Choose a version newer than the installed game.",
             "Выберите версию новее установленной.",
             "Elige una versión posterior a la instalada."),
-        ["UpgradeTarget"] = (
-            "Upgrade the selected installation from {0} to {1}?",
-            "Обновить выбранную игру с {0} до {1}?",
-            "¿Actualizar la instalación seleccionada de {0} a {1}?"),
+        ["VersionChange"] = (
+            "Installed version {0}   →   Target version {1}",
+            "Установленная версия {0}   →   Целевая версия {1}",
+            "Versión instalada {0}   →   Versión de destino {1}"),
         ["UpgradeDone"] = ("Game upgraded to {0}.", "Игра обновлена до {0}.", "Juego actualizado a {0}."),
         ["PatchExistingMode"] = ("Downpatch", "Даунпатч игры", "Aplicar parche"),
         ["SteamSigningInLabel"] = ("Signing in…", "Вход в Steam…", "Iniciando sesión…"),
@@ -218,13 +237,13 @@ internal static class UiText
             "Папка загрузки сохраняется. Нужные файлы будут проверены и использованы повторно; остальные файлы не будут применены.",
             "Se conserva la carpeta de descarga. Los archivos seleccionados se verificarán y reutilizarán; los demás no se aplicarán."),
         ["DirectGameFolder"] = (
-            "Game folder (updated directly)",
-            "Папка игры (обновление напрямую)",
-            "Carpeta del juego (actualización directa)"),
+            "{0} (no backup)",
+            "{0} (без резервной копии)",
+            "{0} (sin copia de seguridad)"),
         ["NoBackupConfirmation"] = (
-            "Update this installation directly to version {0}?\n\n{1}\n\nBackup is OFF. Game files may be changed or removed during downloading. Earlier partial backups cannot safely undo this direct update. If interrupted, select the same version and start again to finish.\n\nExisting files will be checked and matching chunks reused. Continue?",
-            "Обновить эту установленную игру до версии {0} напрямую?\n\n{1}\n\nБэкап ВЫКЛЮЧЕН. Файлы игры могут меняться и удаляться уже во время загрузки. Ранее созданные частичные бэкапы не позволяют безопасно отменить такое обновление. При прерывании выберите ту же версию и запустите снова для завершения.\n\nИмеющиеся файлы будут проверены, совпадающие части использованы повторно. Продолжить?",
-            "¿Actualizar esta instalación directamente a la versión {0}?\n\n{1}\n\nLa copia de seguridad está DESACTIVADA. Los archivos pueden cambiar o eliminarse durante la descarga. Las copias parciales anteriores no permiten deshacer esta actualización de forma segura. Si se interrumpe, elige la misma versión y vuelve a iniciar para terminar.\n\nSe comprobarán los archivos existentes y se reutilizarán las partes coincidentes. ¿Continuar?"),
+            "Update this installation directly to version {0}?\n\nBackup is OFF. Game files may be changed or removed during downloading. Earlier partial backups cannot safely undo this direct update. If interrupted, select the same version and start again to finish.\n\nExisting files will be checked and matching chunks reused. Continue?",
+            "Обновить эту установленную игру до версии {0} напрямую?\n\nБэкап ВЫКЛЮЧЕН. Файлы игры могут меняться и удаляться уже во время загрузки. Ранее созданные частичные бэкапы не позволяют безопасно отменить такое обновление. При прерывании выберите ту же версию и запустите снова для завершения.\n\nИмеющиеся файлы будут проверены, совпадающие части использованы повторно. Продолжить?",
+            "¿Actualizar esta instalación directamente a la versión {0}?\n\nLa copia de seguridad está DESACTIVADA. Los archivos pueden cambiar o eliminarse durante la descarga. Las copias parciales anteriores no permiten deshacer esta actualización de forma segura. Si se interrumpe, elige la misma versión y vuelve a iniciar para terminar.\n\nSe comprobarán los archivos existentes y se reutilizarán las partes coincidentes. ¿Continuar?"),
         ["DirectUpdateLog"] = (
             "Backup is off. Updating the game directly and reusing existing data.",
             "Бэкап отключён. Обновление идёт прямо в папке игры с повторным использованием имеющихся данных.",
@@ -250,13 +269,14 @@ internal static class UiText
         ["RestoreBackup"] = ("Restore Backup", "Восстановить бэкап", "Restaurar copia"),
         ["OpenFolder"] = ("Open Folder", "Открыть папку", "Abrir carpeta"),
         ["Download"] = ("Download", "Скачать", "Descargar"),
-        ["Downpatch"] = ("Downpatch", "Даунпатч", "Aplicar downgrade"),
+        ["Downpatch"] = ("Downpatch", "Даунпатч", "Aplicar parche"),
         ["DownloadFolder"] = ("Download Folder", "Папка загрузки", "Carpeta de descarga"),
-        ["GameFolder"] = ("Game Folder", "Папка игры", "Carpeta del juego"),
+        ["DownpatchFolder"] = ("Game folder to downpatch", "Папка игры для отката", "Carpeta del juego para volver a una versión anterior"),
+        ["UpgradeFolder"] = ("Game folder to upgrade", "Папка игры для обновления", "Carpeta del juego que se va a actualizar"),
         ["RootNotSelected"] = (
-            "DOOM Eternal root folder has not been selected.",
-            "Папка DOOM Eternal не выбрана.",
-            "No se ha seleccionado la carpeta raíz de DOOM Eternal."),
+            "Choose the DOOM Eternal folder you want to modify.",
+            "Выберите папку DOOM Eternal, в которой нужно изменить версию игры.",
+            "Elige la carpeta de DOOM Eternal que quieres modificar."),
         ["DownloadAllFilesStatus"] = ("Download the game to a separate folder.", "Скачайте игру в отдельную папку.", "Descarga el juego en una carpeta aparte."),
         ["RootSelected"] = (
             "Installed version: {0}",
@@ -267,7 +287,8 @@ internal static class UiText
             "* Не заполнены обязательные поля",
             "* Faltan campos obligatorios"),
         ["Ready"] = ("Ready", "Готово", "Listo"),
-        ["ChooseFolder"] = ("Choose folder", "Выбрать папку", "Elegir carpeta"),
+        ["ChooseFolder"] = ("Choose folder…", "Выбрать папку…", "Elegir carpeta…"),
+        ["ChangeFolder"] = ("Change folder…", "Сменить папку…", "Cambiar carpeta…"),
         ["RestoreHint"] = (
             "Restores the backed-up game files from before the downpatch",
             "Восстановить файлы игры из резервной копии, созданной перед даунпатчем",

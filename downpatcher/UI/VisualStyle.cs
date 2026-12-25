@@ -407,7 +407,7 @@ public sealed partial class MainForm
             ButtonTone tone = ButtonTone.Secondary;
             if (action == _startButton)
                 tone = _isRunning && !_isRestoringBackup ? ButtonTone.Danger : ButtonTone.Primary;
-            else if (action == _minimizeButton || action == _closeButton || action == _copyLogButton || action == _openOutputFolderButton || action == _selectDownpatchFolderButton)
+            else if (action == _minimizeButton || action == _closeButton || action == _copyLogButton || action == _openOutputFolderButton)
                 tone = ButtonTone.Quiet;
             action.SetTheme(palette, tone, action == _startButton ? LightThemeMix : 0);
         }
@@ -1062,7 +1062,7 @@ internal sealed class LayeredSnowSurface : IDisposable
 #region Buttons and input controls
 
 internal enum ButtonTone { Secondary, Primary, Selected, Quiet, Danger }
-internal enum ButtonGlyph { None, Copy, Folder, OpenFolder, Minimize, Close }
+internal enum ButtonGlyph { None, Copy, OpenFolder, Minimize, Close }
 
 internal sealed class ActionButton : Button
 {
@@ -1252,14 +1252,9 @@ internal sealed class ActionButton : Button
         else
         {
             PointF[] folder = [At(7, -3), At(-1, -3), At(-3, -5), At(-7, -5), At(-7, 6), At(7, 6)];
-            if (_glyph == ButtonGlyph.Folder)
-                graphics.DrawPolygon(pen, folder);
-            else
-            {
-                graphics.DrawLines(pen, folder);
-                graphics.DrawLine(pen, At(0, 1), At(8, 1));
-                graphics.DrawLines(pen, new[] { At(5, -2), At(8, 1), At(5, 4) });
-            }
+            graphics.DrawLines(pen, folder);
+            graphics.DrawLine(pen, At(0, 1), At(8, 1));
+            graphics.DrawLines(pen, new[] { At(5, -2), At(8, 1), At(5, 4) });
         }
         graphics.Restore(state);
     }

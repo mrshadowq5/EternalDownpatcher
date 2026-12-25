@@ -276,18 +276,11 @@ public sealed partial class MainForm : Form
 
         }
 
-        if (!DepotDownloaderStartup.Prepare(GetAppWorkingFolder(), _userSettings)) return;
-        string? depotDownloaderPath = FindDepotDownloaderPath();
-        if (depotDownloaderPath is null)
-        {
-            ShowErrorKey("DepotDownloaderMissing");
-            return;
-        }
-
         string outputFolder;
         try
         {
             outputFolder = Path.GetFullPath(downloadAllFiles ? _downpatchFolderTextBox.Text.Trim() : _doomRootFolder!);
+            ValidateReuseDestination(outputFolder);
             if (!downloadAllFiles) PathSafety.RejectLinks(outputFolder);
             else
             {
@@ -314,6 +307,14 @@ public sealed partial class MainForm : Form
         if (doomRootFolder is not null && !IsUsableGameFolder(doomRootFolder))
         {
             ShowErrorKey("InvalidDoomRootFolder");
+            return;
+        }
+
+        if (!DepotDownloaderStartup.Prepare(GetAppWorkingFolder(), _userSettings)) return;
+        string? depotDownloaderPath = FindDepotDownloaderPath();
+        if (depotDownloaderPath is null)
+        {
+            ShowErrorKey("DepotDownloaderMissing");
             return;
         }
 
@@ -357,6 +358,8 @@ public sealed partial class MainForm : Form
         {
             WriteLog($"Mode: {(downloadAllFiles ? "Download All Files" : upgrade ? "Upgrade" : "Patch existing install")}");
             WriteLog($"Selected version: {selectedVersion.DisplayName}");
+            if (_userSettings.ReuseGameFiles && _reuseSourceFolder is not null)
+                WriteLog(LF("ReuseFrom", _reuseSourceFolder));
             WriteLog($"DepotDownloader: {depotDownloaderPath}");
             if (downloadAllFiles)
             {
@@ -457,9 +460,7 @@ public sealed partial class MainForm : Form
             {
                 if (_userSettings.ReuseGameFiles && selection is not null)
                 {
-                    var ordered = copies.OrderByDescending(c => c.Version?.ManifestIds.SequenceEqual(selectedVersion.ManifestIds) == true)
-                        .ThenByDescending(c => string.Equals(c.Folder, _doomRootFolder, StringComparison.OrdinalIgnoreCase));
-                    var sources = ordered.Select(c => c.Folder).Where(path => !PathSafety.Contains(folder, path) && !PathSafety.Contains(path, folder));
+                    var sources = GetReuseSources(copies.Select(copy => copy.Folder), matchingSources, folder);
                     var targets = selection.TargetFiles;
                     if (remaining is not null)
                     {
@@ -737,7 +738,7 @@ public sealed partial class MainForm : Form
     {
         bool standalone = _downloadAllFilesRadioButton.Checked;
         bool direct = IsDirectUpdate;
-        _selectGameFolderButton.Enabled = !_isRunning && (!standalone || _userSettings.ReuseGameFiles);
+        _reuseFilesButton.Enabled = !_isRunning && _userSettings.ReuseGameFiles;
         if (!standalone)
         {
             _savedOutputFolder ??= _downpatchFolderTextBox.Text;
@@ -750,15 +751,16 @@ public sealed partial class MainForm : Form
         }
         _downpatchFolderTextBox.ReadOnly = !standalone;
         _downpatchFolderTextBox.Enabled = !_isRunning;
-        _selectDownpatchFolderButton.Enabled = !_isRunning;
-        _folderLabel.Text = L(standalone ? "DownloadFolder" : direct ? "DirectGameFolder" : "GameFolder");
+        _selectDestinationButton.Enabled = !_isRunning;
+        var folderLabel = L(standalone ? "DownloadFolder" : _upgradeRadioButton.Checked ? "UpgradeFolder" : "DownpatchFolder");
+        _folderLabel.Text = direct ? LF("DirectGameFolder", folderLabel) : folderLabel;
+        _versionToolTip.SetToolTip(_downpatchFolderTextBox, standalone ? null : _doomRootFolder);
     }
 
     private void SetRunningState(bool isRunning)
     {
         _isRunning = isRunning;
         UpdateActionButton();
-        _selectDownpatchFolderButton.Enabled = !isRunning;
         UpdateVersionPicker();
         _steamUsernameTextBox.Enabled = !isRunning;
         _steamPasswordTextBox.Enabled = !isRunning;
@@ -775,28 +777,6 @@ public sealed partial class MainForm : Form
     private void DownloadMode_CheckedChanged(object? sender, EventArgs e)
     {
         if (sender is not RadioButton { Checked: true }) return;
-        bool standalone = _downloadAllFilesRadioButton.Checked;
-        if (standalone)
-        {
-            _folderLabel.Text = L("DownloadFolder");
-            _gameFolderStatusLabel.Text = L("DownloadAllFilesStatus");
-            ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
-        }
-        else
-        {
-            _selectGameFolderButton.Enabled = !_isRunning;
-            if (_doomRootFolder is null)
-            {
-                _gameFolderStatusLabel.Text = L("RootNotSelected");
-            }
-            else if (_installedVersion is not null)
-            {
-                _gameFolderStatusLabel.Text = string.Format(L("RootSelected"), _installedVersion.DisplayName);
-            }
-
-            ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
-        }
-
         RefreshDownpatchVersions(logVersionDetails: false);
         ApplyLanguage();
     }
@@ -1642,6 +1622,34 @@ public sealed partial class MainForm
     }
 
     private sealed record LocalCopy(string Folder, DownpatchVersion? Version);
+
+    // Choosing a donor must never change the install, its detected version or the download path.
+    private void SelectReuseSource(string? folder)
+    {
+        if (folder is not null)
+        {
+            folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+            if (!File.Exists(PathSafety.Resolve(folder, "DOOMEternalx64vk.exe")))
+                throw new InvalidOperationException(L("InvalidFolderNoExe"));
+            TrackFolder(folder, preferred: false);
+        }
+        _reuseSourceFolder = folder;
+        UpdateReuseSource();
+    }
+
+    private void ValidateReuseDestination(string destination)
+    {
+        if (!_userSettings.ReuseGameFiles || _reuseSourceFolder is not { } source) return;
+        if (PathSafety.Contains(source, destination) || PathSafety.Contains(destination, source))
+            throw new InvalidOperationException(L("ReuseFolderConflict"));
+    }
+
+    private string[] GetReuseSources(IEnumerable<string> folders, IReadOnlySet<string> matchingSources, string destination) =>
+        folders.Where(path => !PathSafety.Contains(destination, path) && !PathSafety.Contains(path, destination))
+            .OrderByDescending(path => string.Equals(path, _reuseSourceFolder, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(path => matchingSources.Contains(path))
+            .ThenByDescending(path => string.Equals(path, _doomRootFolder, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
 
     private async Task<LocalCopy[]> ReadCopiesAsync(DownpatchVersion? requested = null)
     {

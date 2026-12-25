@@ -36,8 +36,9 @@ public sealed partial class MainForm : Form
     private readonly TextBox _steamPasswordTextBox = new();
     private readonly TextBox _downpatchFolderTextBox = new();
     private readonly ActionButton _startButton = new();
-    private readonly ActionButton _selectGameFolderButton = new();
-    private readonly ActionButton _selectDownpatchFolderButton = new(ButtonGlyph.Folder);
+    private readonly Label _reuseSourceLabel = new();
+    private readonly ActionButton _reuseFilesButton = new();
+    private readonly ActionButton _selectDestinationButton = new();
     private readonly ActionButton _copyLogButton = new(ButtonGlyph.Copy);
     private readonly ModePanel _downloadModePanel = new();
     private readonly RadioButton _downloadAllFilesRadioButton = new();
@@ -63,6 +64,7 @@ public sealed partial class MainForm : Form
     private string? _versionDataFolder;
     private CancellationTokenSource? _versionDataCancellation;
     private string? _doomRootFolder;
+    private string? _reuseSourceFolder;
     private DownpatchVersion? _installedVersion;
     private long? _installedExecutableSize;
     private bool _isRunning;

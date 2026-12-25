@@ -135,6 +135,8 @@ internal static class Checks
         CheckCatalogUpdates(data, scratch);
         Task.Run(() => CheckDepotPin(data, scratch)).GetAwaiter().GetResult();
         CheckStartupMode(scratch);
+        CheckSourceFolderCaption();
+        CheckIndependentFolders(scratch);
         CheckUpgradeTargets(scratch);
         CheckRequiredFields(scratch);
         CheckActionAndSeason();
@@ -472,7 +474,7 @@ internal static class Checks
         Assert(prefs.ExcludedDrives.Length == 0, "Editing a drive exclusion changed settings before OK");
         Assert(!prefs.SearchAllLocalDrives, "Drive search was applied before confirmation");
         Assert(Field<Button>(dialog, "_downpatchTabButton").Text == "Файлы игры", "Missing localized Game Files tab");
-        Assert(Field<Button>(form, "_selectGameFolderButton").Enabled, "The local source picker was disabled in standalone mode");
+        Assert(Field<Button>(form, "_reuseFilesButton").Enabled, "The local source picker was disabled in standalone mode");
         var remember = Field<CheckBox>(dialog, "_rememberGameFolder");
         Assert(!remember.Checked && !new UserSettings().RememberGameFolder, "Remember game folder should default to off");
         remember.Checked = true;
@@ -504,7 +506,7 @@ internal static class Checks
             "Removing a drive exclusion did not restore it to the scan");
         Assert(!cleared.RememberGameFolder && cleared.GameFolder == "" && cleared.KnownGameFolders.Length == 0,
             "Turning off Remember game folder did not clear the stored folders");
-        Assert(!Field<Button>(form, "_selectGameFolderButton").Enabled, "Source picker stayed enabled with reuse disabled");
+        Assert(!Field<Button>(form, "_reuseFilesButton").Enabled, "Source picker stayed enabled with reuse disabled");
     }
 
     private sealed class DepotReply(Func<HttpRequestMessage, HttpResponseMessage> reply) : HttpMessageHandler
@@ -972,6 +974,141 @@ internal static class Checks
         }
     }
 
+    private static void CheckSourceFolderCaption()
+    {
+        using MainForm form = NewCheckForm();
+        form.ShowInTaskbar = false;
+        form.Opacity = 0;
+        form.Shown -= typeof(MainForm).GetMethod("MainForm_Shown", Hidden)!.CreateDelegate<EventHandler>(form);
+        form.Show();
+        Application.DoEvents();
+        var settings = Field<UserSettings>(form, "_userSettings");
+        var source = Field<Button>(form, "_reuseFilesButton");
+        var sourceLabel = Field<Label>(form, "_reuseSourceLabel");
+        var picker = Field<Button>(form, "_selectDestinationButton");
+        var folderLabel = Field<Label>(form, "_folderLabel");
+        var versionLabel = Field<Label>(form, "_versionLabel");
+        var hints = Field<ToolTip>(form, "_versionToolTip");
+        var output = Field<TextBox>(form, "_downpatchFolderTextBox");
+        string original = output.Text;
+        foreach (var (language, caption) in new[] {
+            ("en", "Reuse files from…"), ("ru", "Использовать файлы из…"), ("es", "Reutilizar archivos de…") })
+        {
+            settings.Language = language;
+            Call(form, "ApplyLanguage");
+            Assert(source.Visible && source.Text == caption && hints.GetToolTip(source) == MainForm.T(language, "ReuseFilesFromHint") &&
+                source.AccessibleDescription == hints.GetToolTip(source), "Wrong file source label or hint in " + language);
+            Assert(picker.Visible && picker.Text == MainForm.T(language, "ChooseFolder") && !output.ReadOnly &&
+                output.Parent!.Right < picker.Left && versionLabel.Text == MainForm.T(language, "GameVersion"),
+                "The standalone destination is not separate from the source in " + language);
+            foreach (string mode in new[] { "_patchExistingRadioButton", "_upgradeRadioButton" })
+            {
+                Field<RadioButton>(form, mode).Checked = true;
+                string key = mode == "_upgradeRadioButton" ? "UpgradeFolder" : "DownpatchFolder";
+                Assert(source.Visible && source.Enabled && source.Text == caption && picker.Visible && picker.Enabled && output.ReadOnly &&
+                    picker.Text == MainForm.T(language, "ChooseFolder") && folderLabel.Text == MainForm.T(language, key),
+                    "The source and installation controls should both be available in " + mode);
+                var start = Field<Button>(form, "_startButton");
+                Assert(sourceLabel.Visible && sourceLabel.Right < source.Left && source.Bottom < versionLabel.Top &&
+                    Field<Label>(form, "_gameFolderStatusLabel").Bottom <= sourceLabel.Top &&
+                    TextRenderer.MeasureText(start.Text, start.Font).Width <= start.Width,
+                    "File source or action is clipped in " + language);
+                Assert(versionLabel.Text == MainForm.T(language, "TargetVersion") &&
+                    TextRenderer.MeasureText(versionLabel.Text, versionLabel.Font).Width <= versionLabel.Width &&
+                    TextRenderer.MeasureText(picker.Text, picker.Font).Width < picker.Width,
+                    "A target or picker label is missing or clipped in " + language);
+                Call(form, "SetRunningState", true);
+                Assert(!picker.Enabled && !source.Enabled, "Folder selection was available during a game operation");
+                Call(form, "SetRunningState", false);
+                settings.ReuseGameFiles = false;
+                Call(form, "ApplyLanguage");
+                Assert(!source.Enabled && picker.Enabled && sourceLabel.Text == MainForm.T(language, "ReuseDisabled"),
+                    "Turning off file reuse blocked installation selection");
+                settings.ReuseGameFiles = true;
+                Call(form, "ApplyLanguage");
+            }
+            Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
+            Assert(source.Visible && source.Text == caption && output.Text == original &&
+                folderLabel.Text == MainForm.T(language, "DownloadFolder"),
+                "Switching back to Download All Files changed the source label or destination in " + language);
+        }
+    }
+
+    private static void CheckIndependentFolders(string scratch)
+    {
+        using MainForm form = NewCheckForm();
+        var prefs = Field<UserSettings>(form, "_userSettings");
+        var output = Field<TextBox>(form, "_downpatchFolderTextBox");
+        var combo = Field<ComboBox>(form, "_versionComboBox");
+        var label = Field<Label>(form, "_reuseSourceLabel");
+        string target = Path.Combine(scratch, "game");
+        string source = Directory.CreateDirectory(Path.Combine(scratch, "source & copy")).FullName;
+        string other = Directory.CreateDirectory(Path.Combine(scratch, "other-copy")).FullName;
+        string standalone = Path.Combine(scratch, "separate-copy");
+        foreach (string folder in new[] { source, other })
+            File.WriteAllText(Path.Combine(folder, "DOOMEternalx64vk.exe"), "source fixture");
+        output.Text = standalone;
+        void Pick(string? path, bool forReuse) => WaitForUiTask((Task)Call(form, "ChooseGameFolderAsync", path, forReuse)!);
+        Pick(source, true);
+        Assert(output.Text == standalone && Field<string?>(form, "_doomRootFolder") is null &&
+            Field<object?>(form, "_installedVersion") is null && label.Text.Contains(source),
+            "The standalone source became a game or download destination");
+        Field<RadioButton>(form, "_upgradeRadioButton").Checked = true;
+        Assert(output.Text == "" && !combo.Enabled, "An optional source was used as the upgrade target");
+        prefs.RememberGameFolder = true;
+        Pick(target, false);
+        Assert(output.Text == target && prefs.GameFolder == target && Field<string>(form, "_reuseSourceFolder") == source,
+            "Selecting the game changed the file source");
+        var installed = Field<IList>(form, "_versions")[2]!;
+        typeof(MainForm).GetField("_installedVersion", Hidden)!.SetValue(form, installed);
+        Call(form, "RefreshDownpatchVersions", false);
+        foreach (var (mode, destination) in new[] { ("_patchExistingRadioButton", target), ("_upgradeRadioButton", target),
+            ("_downloadAllFilesRadioButton", standalone) })
+        {
+            Field<RadioButton>(form, mode).Checked = true;
+            combo.SelectedIndex = 1;
+            object selected = combo.SelectedItem!;
+            string status = Field<Label>(form, "_gameFolderStatusLabel").Text;
+            Pick(other, true);
+            Assert(output.Text == destination && Field<string>(form, "_doomRootFolder") == target && prefs.GameFolder == target &&
+                Field<object>(form, "_installedVersion") == installed && combo.SelectedItem == selected &&
+                Field<Label>(form, "_gameFolderStatusLabel").Text == status, "Changing the source changed the target in " + mode);
+            Pick(source, true);
+            Assert(label.Text.Contains(source) && Field<ToolTip>(form, "_versionToolTip").GetToolTip(label) == source,
+                "The source is not identifiable in " + mode);
+            foreach (bool backup in new[] { false, true })
+            {
+                var confirmation = (string)Call(form, "GetDownloadConfirmation", selected, destination == standalone, backup)!;
+                Assert(confirmation.Contains(source) && confirmation.Contains(destination), "Missing source or destination in " + mode);
+            }
+        }
+        var reading = (Task)Call(form, "ReadCopiesAsync", combo.SelectedItem)!;
+        WaitForUiTask(reading);
+        var folders = Value<IEnumerable>(reading, "Result").Cast<object>().Select(copy => Value<string>(copy, "Folder")).ToArray();
+        var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { other };
+        var ordered = (string[])Call(form, "GetReuseSources", folders, matches, target)!;
+        Assert(ordered.First() == source && ordered.Contains(other) && !ordered.Contains(target),
+            "The selected source must precede automatic matches and exclude the destination");
+        byte[] wanted = [3, 5, 7];
+        File.WriteAllBytes(Path.Combine(source, "test.bin"), wanted);
+        var file = new ManifestFile("test.bin", wanted.Length, Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(wanted)));
+        Directory.CreateDirectory(standalone);
+        var copy = Task.Run(() => DownloadedPayload.ReuseFromCopiesAsync(ordered, standalone, [file], default)).GetAwaiter().GetResult();
+        Assert(copy.Bytes == wanted.Length && File.ReadAllBytes(Path.Combine(standalone, "test.bin")).SequenceEqual(wanted) &&
+            File.ReadAllBytes(Path.Combine(source, "test.bin")).SequenceEqual(wanted), "Reuse did not copy the selected source intact");
+        foreach (string conflict in new[] { source, Path.Combine(source, "child"), scratch })
+        {
+            bool blocked = false;
+            try { Call(form, "ValidateReuseDestination", conflict); }
+            catch (InvalidOperationException error) { blocked = error.Message == MainForm.T("en", "ReuseFolderConflict"); }
+            Assert(blocked, "A destination overlapping the explicit source was allowed");
+        }
+        Pick(null, true);
+        Call(form, "ValidateReuseDestination", source);
+        Assert(Field<string?>(form, "_reuseSourceFolder") is null && !label.Text.Contains(source) &&
+            prefs.GameFolder == target && output.Text == standalone, "Automatic search changed the selected installation or destination");
+    }
+
     private static void CheckUpgradeTargets(string scratch)
     {
         using MainForm form = NewCheckForm();
@@ -1018,6 +1155,17 @@ internal static class Checks
             }
             Assert(start.Text == upgrade.Text && upgrade.Text == MainForm.T(language, "Upgrade"),
                 "Upgrade button and mode use different actions");
+            var picker = Field<Button>(form, "_selectDestinationButton");
+            Assert(picker.Text == MainForm.T(language, "ChangeFolder") &&
+                TextRenderer.MeasureText(picker.Text, picker.Font).Width < picker.Width, "Cannot change the installation in " + language);
+            foreach (int index in new[] { 1, 0 })
+            {
+                combo.SelectedIndex = index;
+                string summary = string.Format(MainForm.T(language, "VersionChange"), versions[1], combo.SelectedItem);
+                Assert(Field<Label>(form, "_gameFolderStatusLabel").Text == summary &&
+                    ((string)Call(form, "GetDownloadConfirmation", combo.SelectedItem, false, true)!).Contains(summary),
+                    "The upgrade summary did not follow the selected version in " + language);
+            }
         }
         Assert(fields.Text == MainForm.T("en", "Ready"), "Available Upgrade did not restore the ready status");
         Assert(combo.Enabled && combo.Items.Cast<object>().SequenceEqual(versions.Skip(2)) && start.Text == "Upgrade" && start.Enabled,
@@ -1028,9 +1176,11 @@ internal static class Checks
         const string gamePath = @"C:\SteamLibrary\steamapps\common\DOOMEternal";
         typeof(MainForm).GetField("_doomRootFolder", Hidden)!.SetValue(form, gamePath);
         Call(form, "ApplyLanguage");
-        Assert(status.Text.EndsWith(@"…\common\DOOMEternal") && status is not LinkLabel &&
-            Field<ToolTip>(form, "_versionToolTip").GetToolTip(status) == gamePath,
-            "Downpatch should show a short folder caption with a full path tooltip");
+        Assert(status.Text == "Installed version 1.1   →   Target version 1.0" &&
+            Field<TextBox>(form, "_downpatchFolderTextBox").Text == gamePath &&
+            Field<ToolTip>(form, "_versionToolTip").GetToolTip(status) == gamePath &&
+            ((string)Call(form, "GetDownloadConfirmation", combo.SelectedItem, false, true)!).Contains(status.Text),
+            "Downpatch should show the version change separately from the installation path");
         typeof(MainForm).GetField("_doomRootFolder", Hidden)!.SetValue(form, scratch);
         installed.SetValue(form, versions[^1]);
         upgrade.Checked = true;
@@ -1100,13 +1250,15 @@ internal static class Checks
         Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
         Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder"),
             "Downpatch should ask for the game folder after the Steam fields are filled in");
-        Assert(output.ReadOnly && output.Text == "" && Field<Label>(form, "_folderLabel").Text == "Game Folder",
+        Assert(output.ReadOnly && output.Text == "" && Field<Label>(form, "_folderLabel").Text == "Game folder to downpatch",
             "Downpatch with backups should only show the installation folder");
         Field<RadioButton>(form, "_upgradeRadioButton").Checked = true;
         Assert(output.ReadOnly && output.Text == "", "Upgrade still requested a separate patch folder");
         Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
         settings.CreateBackup = false;
         Call(form, "ApplyLanguage");
+        Assert(Field<Label>(form, "_folderLabel").Text == "Game folder to downpatch (no backup)",
+            "Direct updates must identify both the installation and the missing backup");
         Assert(status.Text == warning && SubmitIncompleteForm().EndsWith("* Missing: DOOM Eternal root folder"),
             "A direct update should ask for just the missing game folder");
         Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;

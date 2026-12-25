@@ -94,17 +94,27 @@ public sealed partial class MainForm
         return dialog.ShowDialog(this) == DialogResult.OK ? Path.GetFullPath(dialog.SelectedPath) : null;
     }
 
-    private async void BrowseGameFolder()
+    private async Task ChooseGameFolderAsync(string? folder, bool forReuse)
     {
-        var path = SelectFolder(L("SelectGameFolder"), _doomRootFolder ?? "");
-        if (path is not null) await SelectInstallationAsync(path, manual: true);
+        if (IsDisposed || Disposing || _isRunning) return;
+        if (forReuse)
+        {
+            if (!_userSettings.ReuseGameFiles) return;
+            try { SelectReuseSource(folder); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+            {
+                ShowError(error.Message);
+            }
+        }
+        else if (folder is not null && !_downloadAllFilesRadioButton.Checked)
+            await SelectInstallationAsync(folder, manual: true);
     }
 
-    private void SelectDownpatchFolderButton_Click(object? sender, EventArgs e)
+    private void SelectDestinationButton_Click(object? sender, EventArgs e)
     {
         if (!_downloadAllFilesRadioButton.Checked)
         {
-            SelectGameFolderButton_Click(sender, e);
+            ShowGameFolders(_selectDestinationButton, forReuse: false);
             return;
         }
         var initial = Directory.Exists(_downpatchFolderTextBox.Text) ? _downpatchFolderTextBox.Text : GetAppWorkingFolder();
@@ -114,27 +124,41 @@ public sealed partial class MainForm
         WriteLog($"Download folder: {_downpatchFolderTextBox.Text}");
     }
 
-    private async void SelectGameFolderButton_Click(object? sender, EventArgs e)
+    private async void ShowGameFolders(Button picker, bool forReuse)
     {
-        if (_readingFolders || _isRunning) return;
+        if (_readingFolders || _isRunning || !picker.Enabled) return;
         _readingFolders = true;
         try
         {
             var copies = await ReadCopiesAsync();
-            if (IsDisposed || Disposing || _isRunning) return;
-            if (copies.Length == 0) { BrowseGameFolder(); return; }
+            if (IsDisposed || Disposing || _isRunning || !picker.Enabled || (!forReuse && _downloadAllFilesRadioButton.Checked)) return;
+            UpdateReuseSource();
+            string? selected = forReuse ? _reuseSourceFolder : _doomRootFolder;
+            async Task BrowseAsync()
+            {
+                var path = SelectFolder(L(forReuse ? "ReuseFilesFrom" : "SelectGameFolder"), selected ?? "");
+                if (path is not null) await ChooseGameFolderAsync(path, forReuse);
+            }
+            if (copies.Length == 0 && (!forReuse || selected is null)) { await BrowseAsync(); return; }
             var menu = new ContextMenuStrip();
+            if (forReuse)
+            {
+                var automatic = new ToolStripMenuItem(L("AutoReuse")) { Checked = selected is null };
+                automatic.Click += async (_, _) => await ChooseGameFolderAsync(null, forReuse: true);
+                menu.Items.Add(automatic);
+                menu.Items.Add(new ToolStripSeparator());
+            }
             foreach (var copy in copies)
             {
                 var item = new ToolStripMenuItem($"{copy.Version?.DisplayName ?? L("UnknownVersion")}   {copy.Folder.Replace("&", "&&")}");
-                item.Checked = string.Equals(_doomRootFolder, copy.Folder, StringComparison.OrdinalIgnoreCase);
-                item.Click += async (_, _) => await SelectInstallationAsync(copy.Folder, manual: true);
+                item.Checked = string.Equals(selected, copy.Folder, StringComparison.OrdinalIgnoreCase);
+                item.Click += async (_, _) => await ChooseGameFolderAsync(copy.Folder, forReuse);
                 menu.Items.Add(item);
             }
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(L("BrowseGameFolder"), null, (_, _) => BrowseGameFolder());
+            if (copies.Length > 0) menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(L("BrowseGameFolder"), null, async (_, _) => await BrowseAsync());
             menu.Closed += (_, _) => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(menu.Dispose)); else menu.Dispose(); };
-            menu.Show(_selectGameFolderButton, 0, _selectGameFolderButton.Height);
+            menu.Show(picker, 0, picker.Height);
         }
         finally { _readingFolders = false; }
     }
@@ -209,16 +233,19 @@ public sealed partial class MainForm
 
     private string GetDownloadConfirmation(DownpatchVersion version, bool standalone, bool createBackup)
     {
+        string source = _userSettings.ReuseGameFiles && _reuseSourceFolder is not null
+            ? LF("ReuseFrom", _reuseSourceFolder) + "\n" : "";
         if (standalone)
-            return L("StandaloneDownloadConfirmation");
+            return source + L("DownloadFolder") + "\n" + _downpatchFolderTextBox.Text.Trim() + "\n\n" + L("StandaloneDownloadConfirmation");
         string notice = L("ManifestPreparationNotice");
-        if (_upgradeRadioButton.Checked && _installedVersion is not null)
-            notice = LF("UpgradeTarget", _installedVersion.DisplayName, version.DisplayName) + "\n\n" + notice;
+        if (_installedVersion is not null)
+            notice = LF("VersionChange", _installedVersion.DisplayName, version.DisplayName) + "\n\n" + notice;
+        notice += "\n\n" + source + L(_upgradeRadioButton.Checked ? "UpgradeFolder" : "DownpatchFolder") + "\n" + _doomRootFolder;
         if (!createBackup)
         {
-            return notice + "\n\n" + LF("NoBackupConfirmation", version.DisplayName, _doomRootFolder ?? "");
+            return notice + "\n\n" + LF("NoBackupConfirmation", version.DisplayName);
         }
-        return notice + "\n\n" + L("BackupPatchConfirmation") + "\n\n" + _doomRootFolder;
+        return notice + "\n\n" + L("BackupPatchConfirmation");
     }
 
     private void OfferFullDownloadForUnknownVersion()
