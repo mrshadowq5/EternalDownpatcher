@@ -6,7 +6,7 @@ namespace EternalDownpatcher.WinForms;
 
 internal sealed record GameDownloadPlan(bool Standalone, bool CreateBackup,
     string? OutputFolder, string? GameFolder, string[] ManifestIds, IReadOnlyList<string>? FilesToApply = null,
-    bool AutoCleanBackups = false)
+    bool AutoCleanBackups = false, ManifestSelection? StandaloneSelection = null)
 {
     internal bool Direct => !Standalone && !CreateBackup;
 }
@@ -15,6 +15,7 @@ internal sealed record GameDownloadResult(string? BackupFolder, int AppliedFiles
 
 internal static class GameDownloadOperation
 {
+    internal const string VersionReceiptName = "eternaldownpatcher-version.json";
     private const string PendingName = ".DepotDownloader/eternaldownpatcher-pending.json";
     private sealed record DownloadState(int FormatVersion, string[] ManifestIds, bool? Completed = null);
 
@@ -104,7 +105,7 @@ internal static class GameDownloadOperation
                 throw new InvalidDataException("The interrupted direct update has invalid recovery metadata.");
             if (pending is not null && !pending.SequenceEqual(plan.ManifestIds))
                 throw new InvalidOperationException("Finish the interrupted version before selecting another target.");
-        }, cancellationToken, log) : PrepareOutput(folder, plan.ManifestIds, plan.Standalone, cancellationToken, out verifyExisting), cancellationToken);
+        }, cancellationToken, log) : PrepareOutput(folder, plan, cancellationToken, out verifyExisting), cancellationToken);
         try
         {
             if (plan.Direct) SaveDownloadState(folder, plan.ManifestIds, PendingName);
@@ -164,9 +165,11 @@ internal static class GameDownloadOperation
         return true;
     }
 
-    private static IDisposable PrepareOutput(string folder, string[] manifests, bool standalone,
+    private static IDisposable PrepareOutput(string folder, GameDownloadPlan plan,
         CancellationToken token, out bool verifyExisting)
     {
+        bool standalone = plan.Standalone;
+        string[] manifests = plan.ManifestIds;
         string error = standalone ? "Choose an empty folder or the original download folder for this version."
             : "Cannot use the temporary patch folder.";
         if (!CanUseOutput(folder, manifests, standalone)) throw new IOException(error);
@@ -175,6 +178,10 @@ internal static class GameDownloadOperation
         {
             if (!CanUseOutput(folder, manifests, standalone)) throw new IOException(error);
             ValidateDownloadFolder(folder, token);
+            // Reject unrelated files under the lock before invalidating a completed copy.
+            if (standalone && plan.StandaloneSelection is { } selection)
+                VerifyStandaloneContents(folder, selection, VersionReceiptName, token);
+            token.ThrowIfCancellationRequested();
             // Check for a previous download under the lock, before writing this run's receipt.
             string stateName = standalone ? StandaloneState : PatchState;
             verifyExisting = File.Exists(PathSafety.Resolve(folder, stateName));
@@ -672,7 +679,7 @@ internal static class PatchBackup
     internal sealed record Manifest(int FormatVersion, Entry[] Files, string[] CreatedDirectories,
         string? InstallationId = null, string? BackupId = null, string? ParentBackupId = null, bool Ready = false);
     private sealed record Chain(int FormatVersion, string InstallationId, string? CurrentBackupId, bool Pending = false,
-        string? BeforeDirectUpdate = null);
+        string? BeforeDirectUpdate = null, bool CreatedForDirectUpdate = false);
 
     public static int Apply(string source, string target, string backup, CancellationToken cancellationToken,
         Action<int>? progress = null, IReadOnlyCollection<string>? includedFiles = null,
@@ -923,6 +930,24 @@ internal static class PatchBackup
         return false;
     }
 
+    internal static bool IsRestoreTarget(string target, string? backup = null)
+    {
+        const string exe = "DOOMEternalx64vk.exe";
+        if (!Directory.Exists(target)) return false;
+        if (File.Exists(PathSafety.Resolve(target, exe))) return true;
+        // A missing executable can be recovered only from this installation's active backup.
+        Chain? chain = ReadChain(target);
+        if (chain?.CurrentBackupId is null) return false;
+        if (backup is null) return true;
+        string path = PathSafety.Resolve(backup, ManifestName);
+        if (!File.Exists(path)) return false;
+        Manifest saved = ReadManifest(path);
+        return saved is { FormatVersion: 2, Ready: true, Files.Length: > 0 } &&
+            saved.InstallationId == chain.InstallationId && saved.BackupId == chain.CurrentBackupId &&
+            saved.Files.Any(file => file is { Existed: true } && string.Equals(file.Path, exe, StringComparison.OrdinalIgnoreCase)) &&
+            File.Exists(PathSafety.Resolve(backup, "files/" + exe));
+    }
+
     internal static bool RequiresLegacyConfirmation(string backup)
     {
         try
@@ -930,7 +955,7 @@ internal static class PatchBackup
             string path = PathSafety.Resolve(backup, ManifestName);
             return !File.Exists(path) || ReadManifest(path).FormatVersion == 1;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or InvalidDataException)
         { return false; }
     }
 
@@ -945,7 +970,7 @@ internal static class PatchBackup
             validate?.Invoke();
             if (!GameDownloadOperation.HasPending(target))
             {
-                chain ??= new(1, Guid.NewGuid().ToString("N"), null);
+                chain ??= new(1, Guid.NewGuid().ToString("N"), null, CreatedForDirectUpdate: true);
                 log?.Invoke("Recording the current game files before the direct update.");
                 SaveChain(target, chain with { BeforeDirectUpdate = InstallationHash(target, token) });
             }
@@ -971,7 +996,11 @@ internal static class PatchBackup
         if (InstallationHash(target, default) != chain.BeforeDirectUpdate) return false;
         // If the app stops between these writes, the next run can repeat the check
         GameDownloadOperation.ClearPending(target);
-        SaveChain(target, chain with { BeforeDirectUpdate = null });
+        // A chain created solely for this attempt would block resuming the original standalone download.
+        if (chain.CreatedForDirectUpdate && chain.CurrentBackupId is null && !chain.Pending)
+            File.Delete(PathSafety.Resolve(target, ChainName));
+        else
+            SaveChain(target, chain with { BeforeDirectUpdate = null });
         return true;
     }
 

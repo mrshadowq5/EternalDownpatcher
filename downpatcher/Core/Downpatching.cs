@@ -24,18 +24,26 @@ public sealed partial class MainForm : Form
 
     private async void RestoreBackupButton_Click(object? sender, EventArgs e)
     {
-        if (_isRunning)
+        if (_isRunning) return;
+        try
         {
-            return;
+            await ChooseAndRestoreBackupAsync();
         }
+        catch (Exception exception)
+        {
+            ShowErrorKey("RestoreBackupFailed", exception.Message);
+        }
+    }
 
+    private async Task ChooseAndRestoreBackupAsync()
+    {
         _versionDataCancellation?.Cancel();
         string? targetFolder = _doomRootFolder;
         if (string.IsNullOrWhiteSpace(targetFolder) || !IsValidDoomRootFolder(targetFolder))
         {
             targetFolder = SelectFolder("Select DOOM Eternal root folder to restore backup into");
             if (targetFolder is null) return;
-            if (!IsValidDoomRootFolder(targetFolder))
+            if (!PatchBackup.IsRestoreTarget(targetFolder))
             {
                 ShowErrorKey("SelectedTargetFolderInvalid");
                 return;
@@ -44,31 +52,25 @@ public sealed partial class MainForm : Form
 
         string? backupFolder = SelectFolder("Select EternalDownpatcher backup folder", targetFolder);
         if (backupFolder is null) return;
-        if (!Directory.Exists(backupFolder) || !Directory.EnumerateFileSystemEntries(backupFolder).Any())
+        if (!Directory.Exists(backupFolder) || !Directory.EnumerateFileSystemEntries(backupFolder).Any() ||
+            !PatchBackup.IsRestoreTarget(targetFolder, backupFolder))
         {
             ShowErrorKey("BackupFolderInvalid");
             return;
         }
 
-        bool legacy = PatchBackup.RequiresLegacyConfirmation(backupFolder);
+        bool legacy = IsValidDoomRootFolder(targetFolder) && PatchBackup.RequiresLegacyConfirmation(backupFolder);
         if (!ConfirmRestore(backupFolder, targetFolder, legacy))
         {
             WriteLog("Restore backup cancelled.");
             return;
         }
 
-        try
-        {
-            bool completeBackup = await RestoreBackupFilesAsync(backupFolder, targetFolder, allowLegacy: legacy);
-            if (!completeBackup)
-                WriteLog(L("LegacyBackupWarning"));
-            WriteLog("Backup restored successfully.");
-            ShowRestoreCompleted(completeBackup);
-        }
-        catch (Exception exception)
-        {
-            ShowErrorKey("RestoreBackupFailed", exception.Message);
-        }
+        bool completeBackup = await RestoreBackupFilesAsync(backupFolder, targetFolder, allowLegacy: legacy);
+        if (!completeBackup)
+            WriteLog(L("LegacyBackupWarning"));
+        WriteLog("Backup restored successfully.");
+        ShowRestoreCompleted(completeBackup);
     }
 
     private async Task<bool> RestoreBackupFilesAsync(string backupFolder, string targetFolder, bool allowLegacy = false)
@@ -443,7 +445,7 @@ public sealed partial class MainForm : Form
             if (selectedVersion.BuildId is not null) filesToApply?.Add(VersionReceiptName);
             var plan = new GameDownloadPlan(downloadAllFiles, createBackup,
                 downloadAllFiles ? outputFolder : null, doomRootFolder, selectedVersion.ManifestIds,
-                filesToApply, _userSettings.AutoCleanBackups);
+                filesToApply, _userSettings.AutoCleanBackups, StandaloneSelection: downloadAllFiles ? selection : null);
 
             WriteLog($"Planning and Steam access: {planningTime.Elapsed:g}");
             var verifiedStamps = createBackup && !downloadAllFiles
@@ -492,12 +494,8 @@ public sealed partial class MainForm : Form
 
             directFilesMayHaveChanged = directUpdate;
             GameDownloadResult completed = await GameDownloadOperation.ExecuteAsync(plan,
-                async (folder, verifyExisting, token) =>
-                {
-                    if (downloadAllFiles && selection is not null)
-                        await Task.Run(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection, VersionReceiptName, token), token);
-                    await FetchFilesAsync(folder, downloadAllFiles ? null : selection!.Files, verifyExisting, token);
-                },
+                (folder, verifyExisting, token) =>
+                    FetchFilesAsync(folder, downloadAllFiles ? null : selection!.Files, verifyExisting, token),
                 async (folder, token) =>
                 {
                     var verificationTime = Stopwatch.StartNew();
@@ -1243,7 +1241,7 @@ public sealed partial class MainForm : Form
     }
 
     private static readonly string[] ReceiptPaths = ["DOOMEternalx64vk.exe", "launcher/idTechLauncher.exe", "launcher/resources/app.asar"];
-    private const string VersionReceiptName = "eternaldownpatcher-version.json";
+    private const string VersionReceiptName = GameDownloadOperation.VersionReceiptName;
 
     private static DownpatchVersion? DetectReceiptVersion(string folder, DownpatchVersion[] candidates)
     {

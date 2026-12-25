@@ -38,6 +38,7 @@ internal static class Checks
         await CheckAutomaticPatching();
         CheckCorruptBackup();
         CheckModifiedGame();
+        CheckMissingExecutable();
         CheckCancellation();
         CheckApplyFailure();
         CheckInterruptedRestore();
@@ -532,6 +533,29 @@ internal static class Checks
         Assert(PatchBackup.Restore(backup, game) && Read(game, "a.bin") == "GOOD", "Restore did not bring back the missing a.bin from the backup");
     }
 
+    private static void CheckMissingExecutable()
+    {
+        const string exe = "DOOMEternalx64vk.exe";
+        string game = Folder("missing-exe"), other = Folder("other-exe"), payload = Folder("exe-payload");
+        string backup = Path.Combine(game, "backup"), foreign = Path.Combine(other, "backup");
+        Assert(!PatchBackup.IsRestoreTarget(game), "An unrelated empty folder was accepted as a game");
+        Write(game, exe, "GOOD"); Write(other, exe, "DIFF"); Write(payload, exe, "NEXT");
+        PatchBackup.Apply(payload, game, backup, default, includedFiles: [exe]);
+        PatchBackup.Apply(payload, other, foreign, default, includedFiles: [exe]);
+        File.Delete(Path.Combine(game, exe));
+        Assert(PatchBackup.IsRestoreTarget(game) && PatchBackup.IsRestoreTarget(game, backup),
+            "The restore picker blocked recovery of a missing executable");
+        Assert(!PatchBackup.IsRestoreTarget(game, foreign) && !PatchBackup.IsRestoreTarget(game, payload),
+            "The restore picker allowed an unrelated or legacy backup for a missing executable");
+        Write(backup, "files/" + exe, "BAD!");
+        Reject<InvalidDataException>(() => PatchBackup.Restore(backup, game), "A corrupted executable was restored");
+        Assert(!File.Exists(Path.Combine(game, exe)), "The corrupted executable was copied into the game");
+        Write(backup, "files/" + exe, "GOOD");
+        Assert(PatchBackup.Restore(backup, game) && Read(game, exe) == "GOOD", "Failed to recover the original executable");
+        File.Delete(Path.Combine(game, exe));
+        Assert(!PatchBackup.IsRestoreTarget(game, backup), "An already restored backup was offered again");
+    }
+
     private static void CheckCancellation()
     {
         string game = Folder("cancel"), payload = Folder("cancel-payload");
@@ -654,6 +678,13 @@ internal static class Checks
         File.WriteAllText(manifestPath, manifest.ToJsonString());
         Reject<InvalidOperationException>(() => PatchBackup.Restore(backup, game), "Restore accepted a path outside the game folder");
         Assert(Read(game, "a.bin") == "NEXT", "An invalid backup record caused a.bin to change");
+        File.WriteAllText(manifestPath, "null");
+        Assert(!PatchBackup.RequiresLegacyConfirmation(backup), "A null manifest was accepted as legacy");
+        Reject<InvalidDataException>(() => PatchBackup.Restore(backup, game), "A null manifest was restored");
+        using (var stream = File.OpenWrite(manifestPath)) stream.SetLength(16 * 1024 * 1024 + 1);
+        Assert(!PatchBackup.RequiresLegacyConfirmation(backup), "An oversized manifest was accepted as legacy");
+        Reject<InvalidDataException>(() => PatchBackup.Restore(backup, game), "An oversized manifest was restored");
+        Assert(Read(game, "a.bin") == "NEXT", "Malformed metadata changed the game");
     }
 
     private static void CheckLegacy()
@@ -720,6 +751,10 @@ internal static class Checks
         }, (_, _) => Task.CompletedTask, () => { }, _ => { }, _ => { }, default), "The direct update swallowed the sign-in failure");
         Assert(GameDownloadOperation.ReadPending(game) is null, "The failed sign-in left a target version marked as pending");
         Assert(PatchBackup.Restore(backup, game) && Read(game, "game.bin") == "OLD", "The previous backup failed to restore after a sign-in error");
+        string previousChain = Read(game, PatchBackup.ChainName);
+        await RejectAsync<IOException>(() => GameDownloadOperation.ExecuteAsync(plan, (_, _, _) => throw new IOException("No changes"),
+            (_, _) => Task.CompletedTask, () => { }, _ => { }, _ => { }, default), "An early failure was swallowed");
+        Assert(Read(game, PatchBackup.ChainName) == previousChain, "A failed direct update discarded an existing empty chain");
 
         backup = Path.Combine(game, "EternalDownpatcher_Backup_again");
         PatchBackup.Apply(payload, game, backup, default, includedFiles: ["game.bin"]);
@@ -769,6 +804,26 @@ internal static class Checks
         Reject<InvalidDataException>(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection,
             "eternaldownpatcher-version.json", default), "Verification accepted an extra file in the resumed download");
         Assert(Read(folder, "mods/unexpected.dll") == "keep", "The download removed an unexpected file");
+        var repeat = plan with { OutputFolder = folder, StandaloneSelection = selection };
+        await RejectAsync<InvalidDataException>(() => GameDownloadOperation.ExecuteAsync(repeat,
+            (_, _, _) => throw new Exception("Download ran before checking the folder"), (_, _) => Task.CompletedTask,
+            () => { }, _ => { }, _ => { }, default), "An extra file was accepted during preparation");
+        Assert(!GameDownloadOperation.HasIncompleteStandaloneDownload(folder) && Read(folder, "mods/unexpected.dll") == "keep",
+            "Rejecting an extra file invalidated a previously complete copy");
+        File.Delete(Path.Combine(folder, "mods", "unexpected.dll"));
+        var direct = new GameDownloadPlan(false, false, null, folder, Ids.Reverse().ToArray(), ["game.bin"]);
+        await RejectAsync<IOException>(() => GameDownloadOperation.ExecuteAsync(direct, (_, _, _) => throw new IOException("No changes"),
+            (_, _) => Task.CompletedTask, () => { }, _ => { }, _ => { }, default), "Direct failure was swallowed");
+        Assert(GameDownloadOperation.CanUseOutput(folder, Ids, true) && !GameDownloadOperation.HasPending(folder),
+            "A failed direct update blocked the original standalone download");
+        await GameDownloadOperation.ExecuteAsync(repeat, (_, validate, _) =>
+        {
+            Assert(validate && GameDownloadOperation.HasIncompleteStandaloneDownload(folder),
+                "The resumed download did not enter the incomplete state before writing");
+            return Task.CompletedTask;
+        }, (path, token) => DownloadedPayload.VerifyInstallationAsync(path, selection, token),
+            () => { }, _ => { }, _ => { }, default);
+        Assert(!GameDownloadOperation.HasIncompleteStandaloneDownload(folder), "The successful retry remained incomplete");
 
         string legacy = Folder("legacy-standalone");
         Write(legacy, ".DepotDownloader/eternaldownpatcher-download.json", JsonSerializer.Serialize(new { FormatVersion = 1, ManifestIds = Ids }));
