@@ -280,9 +280,13 @@ public sealed partial class MainForm : Form
         else
         {
             _reuseSourceLabel.Text = L("AutoSource");
-            string[] sources = _discoveredFolders.Concat(KnownFolders()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            string[] sources = _discoveredFolders.Concat(_sessionFolders).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (sources.Length == 1)
+            {
+                if (_downloadAllFilesRadioButton.Checked)
+                    _reuseSourceLabel.Text += "  ·  " + ShortSourcePath(sources[0]);
                 hint = LF("AvailableSource", sources[0]) + Environment.NewLine + hint;
+            }
             else if (sources.Length > 1)
                 hint = LF("AvailableSources", sources.Length) + Environment.NewLine + hint;
         }

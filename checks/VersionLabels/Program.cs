@@ -442,12 +442,19 @@ internal static class Checks
         WaitForUiTask(discovery);
         Assert(Field<string?>(form, "_doomRootFolder") is null && ((string[])Call(form, "KnownFolders")!).Length == 0,
             "Discovery restored a previously saved folder");
-        typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { previous });
+        var discovered = typeof(MainForm).GetField("_discoveredFolders", Hidden)!;
+        string destination = Field<TextBox>(form, "_downpatchFolderTextBox").Text;
+        discovered.SetValue(form, new[] { previous, Path.Combine(scratch, "second-copy") });
+        Field<RadioButton>(form, "_patchExistingRadioButton").Checked = true;
+        Assert(Field<string?>(form, "_doomRootFolder") is null, "Downpatch picked an arbitrary game from several copies");
+        discovered.SetValue(form, new[] { previous });
         Field<RadioButton>(form, "_upgradeRadioButton").Checked = true;
         WaitForUiTask(Field<Task>(form, "_selectionTask"));
-        Assert(Field<string?>(form, "_doomRootFolder") is null && !Field<ComboBox>(form, "_versionComboBox").Enabled,
-            "Switching to Upgrade automatically picked the only installation");
+        Assert(Field<string?>(form, "_doomRootFolder") == previous && Field<TextBox>(form, "_downpatchFolderTextBox").Text == previous,
+            "Upgrade did not select the only detected installation");
         Field<RadioButton>(form, "_downloadAllFilesRadioButton").Checked = true;
+        Assert(Field<TextBox>(form, "_downpatchFolderTextBox").Text == destination,
+            "Automatic game selection changed the standalone destination");
         string other = Directory.CreateDirectory(Path.Combine(scratch, "newer-choice")).FullName;
         File.WriteAllText(Path.Combine(other, "DOOMEternalx64vk.exe"), "different");
         var first = (Task)Call(form, "SelectInstallationAsync", previous, true)!;
@@ -1063,7 +1070,8 @@ internal static class Checks
         string ExpectedSource(string path) => "Preferred source: " + Path.Combine("…", Path.GetFileName(scratch), Path.GetFileName(path));
         var sourceButton = Field<Button>(form, "_reuseFilesButton");
         string SourceHint() => Field<ToolTip>(form, "_versionToolTip").GetToolTip(sourceButton) ?? "";
-        Assert(label.Text == automatic && SourceHint().Contains(other) && !SourceHint().Contains("Preferred source"),
+        Assert(label.Text.StartsWith(automatic) && label.Text.EndsWith(Path.GetFileName(other)) &&
+            SourceHint().Contains(other) && !SourceHint().Contains("Preferred source"),
             "An automatically found folder appeared as a manual choice");
         typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { other, source });
         Call(form, "UpdateReuseSource");

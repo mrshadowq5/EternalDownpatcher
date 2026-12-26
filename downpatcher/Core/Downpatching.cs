@@ -786,6 +786,7 @@ public sealed partial class MainForm : Form
         _submittedCurrentMode = false;
         RefreshDownpatchVersions(logVersionDetails: false);
         ApplyLanguage();
+        if (_startupDiscovery.IsCompleted) SelectOnlyInstallation();
     }
 
     #endregion
@@ -1613,6 +1614,16 @@ public sealed partial class MainForm
                 _selectionRequest != initialRequest + 1) return;
         }
         ApplyLanguage();
+        SelectOnlyInstallation();
+    }
+
+    private void SelectOnlyInstallation()
+    {
+        // Never turn a manually chosen donor into the installation being changed.
+        if (_downloadAllFilesRadioButton.Checked || _doomRootFolder is not null ||
+            !_selectionTask.IsCompleted || _discoveredFolders is not [var folder] ||
+            string.Equals(folder, _reuseSourceFolder, StringComparison.OrdinalIgnoreCase)) return;
+        _ = SelectInstallationAsync(folder, manual: false);
     }
 
     private void TrackFolder(string path, bool preferred)
