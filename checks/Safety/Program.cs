@@ -52,6 +52,7 @@ internal static class Checks
         await CheckStandaloneOutput();
         await CheckReusedFiles();
         await CheckSeveralCopies();
+        await CheckAutomaticSources();
         await CheckDriveSearchCache();
         await CheckSelectiveUpgrade(true);
         await CheckSelectiveUpgrade(false);
@@ -81,6 +82,68 @@ internal static class Checks
         Assert(Read(output, "maps/a") == "old map" && Read(output, "sound/b") == "right", "Incorrect file from another version");
         Assert(Read(old, "sound/b") == "wrong" && Read(main, "maps/a") == "new map", "Source install was modified");
         Assert(!File.Exists(Path.Combine(output, "absent")), "Missing Steam file unexpectedly present");
+    }
+
+    private static async Task CheckAutomaticSources()
+    {
+        string steam = Folder("auto-steam"), alternate = Folder("auto-copy"), partial = Folder("auto-partial");
+        Write(steam, "a", "A"); Write(steam, "b", "B"); Write(steam, "large", "short");
+        Write(alternate, "large", "0123456789"); Write(alternate, "a", "A");
+        Write(partial, "large", "0123456789");
+        ManifestFile[] targets = [FileEntry("a", "A"), FileEntry("b", "B"), FileEntry("large", "0123456789"), FileEntry("net", "missing")];
+        List<(string Path, long Bytes)> checkedSources = [];
+        List<(string Path, int Count, long Bytes)> copied = [];
+        var options = new LocalSourceOptions(Checking: (path, size) => checkedSources.Add((path, size)),
+            Copied: (path, count, size) => copied.Add((path, count, size)));
+        var exact = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { partial };
+        var result = await DownloadedPayload.ReuseFromCopiesAsync([steam, partial, alternate, alternate], Folder("auto-out"),
+            targets, default, matchingSources: exact, options: options);
+        Assert(checkedSources.SequenceEqual([(alternate, 11L), (steam, 1L)]),
+            "Auto did not prioritize the most useful bytes and rescore after each source");
+        Assert(copied.SequenceEqual([(alternate, 2, 11L), (steam, 1, 1L)]) && result.Bytes == 12 &&
+            result.Paths.SetEquals(["a", "b", "large"]), "Wrong per-source totals or files left for Steam");
+
+        checkedSources.Clear();
+        await DownloadedPayload.ReuseFromCopiesAsync([alternate, partial, steam], Folder("auto-manual"), targets, default,
+            matchingSources: exact, options: options with { PreferredFolder = steam });
+        Assert(checkedSources.SequenceEqual([(steam, 2L), (partial, 10L)]),
+            "Manual priority or exact-version tie breaker was lost");
+
+        checkedSources.Clear();
+        string resumed = Folder("auto-resumed");
+        Write(resumed, "large", "0123456789");
+        (int Count, long Bytes) kept = default;
+        result = await DownloadedPayload.ReuseFromCopiesAsync([alternate, steam], resumed, targets, default,
+            reuseDestination: true, options: options with { Kept = (count, size) => kept = (count, size) });
+        Assert(kept == (1, 10L) && result.Bytes == 12 && checkedSources.SequenceEqual([(steam, 2L)]),
+            "Verified destination files skewed source selection or were counted twice");
+        checkedSources.Clear();
+        await DownloadedPayload.ReuseFromCopiesAsync([alternate, steam], resumed, targets[..3], default,
+            reuseDestination: true, options: options with { LookupFiles = _ => throw new Exception("Unnecessary lookup") });
+        Assert(checkedSources.Count == 0, "A complete destination still triggered a source scan");
+
+        // The large file in Steam is the right length but from a different build.
+        Write(steam, "large", "XXXXXXXXXX");
+        var older = ManifestRollbackPlanner.Merge(Snapshot(targets[0], targets[1], FileEntry("large", "XXXXXXXXXX")));
+        var cached = options with { LookupFiles = path => path == steam ? older : null };
+        checkedSources.Clear();
+        result = await DownloadedPayload.ReuseFromCopiesAsync([steam, alternate], Folder("auto-cached"), targets, default, options: cached);
+        Assert(checkedSources.SequenceEqual([(alternate, 11L), (steam, 1L)]) && result.Bytes == 12,
+            "Auto treated different same-length content in a cached manifest as a match");
+
+        // Stale metadata must never admit corrupted bytes or hide a locally repaired file.
+        Write(alternate, "large", "XXXXXXXXXX"); Write(steam, "large", "0123456789");
+        checkedSources.Clear(); copied.Clear();
+        string mixed = Folder("auto-mixed");
+        result = await DownloadedPayload.ReuseFromCopiesAsync([steam, alternate], mixed, [targets[2]], default,
+            matchingSources: new HashSet<string> { alternate }, options: cached);
+        Assert(copied.SequenceEqual([(alternate, 0, 0L), (steam, 1, 10L)]) && Read(mixed, "large") == "0123456789" &&
+            result.Bytes == 10 && !File.Exists(Path.Combine(mixed, ".DepotDownloader", "reuse.tmp")),
+            "A bad exact copy or stale source manifest defeated verified fallback");
+        using var stop = new CancellationTokenSource();
+        await RejectAsync<OperationCanceledException>(() => DownloadedPayload.ReuseFromCopiesAsync([steam, alternate],
+            Folder("auto-cancel"), targets, stop.Token, options: options with { LookupFiles = _ => { stop.Cancel(); return null; } }),
+            "Cancellation while comparing local sources was ignored");
     }
 
     private static async Task CheckSelectiveUpgrade(bool backup)
@@ -266,6 +329,9 @@ internal static class Checks
             }
             WriteManifest(root, new ManifestRequest(depot.DepotId, depot.ManifestId), payload.ToArray());
         }
+        SteamManifestCache LocalOnly() => new(root, [], (_, _, _) => throw new Exception("Ranking requested a download"));
+        Assert(LocalOnly().GetLocalFiles(Ids, default)?["data.bin"].Sha1 == target[0].Files[1].Sha1,
+            "A complete local manifest set was unavailable for ranking");
         Task Check(CancellationToken token = default) => GameDownloadOperation.VerifyExistingCopyAsync(
             game, Ids, new SteamManifestCache(root, [], null), token);
         await Check();
@@ -277,6 +343,7 @@ internal static class Checks
         await RejectAsync<FileNotFoundException>(() => Check(), "Opened a copy missing a game file");
         Write(game, "data.bin", "GOOD");
         File.Delete(Path.Combine(root, $"{target[^1].DepotId}_{target[^1].ManifestId}.manifest"));
+        Assert(LocalOnly().GetLocalFiles(Ids, default) is null, "Incomplete manifests were trusted when ranking folders");
         await RejectAsync<FileNotFoundException>(() => Check(), "Opened a copy without all eight manifests");
         Assert(!Directory.EnumerateDirectories(root).Any(), "Offline verification created a download folder");
     }

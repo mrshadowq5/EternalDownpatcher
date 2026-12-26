@@ -68,6 +68,31 @@ internal sealed class SteamManifestCache
         return requests.Select(request => _loaded[request]).ToArray();
     }
 
+    // Donor versions are only hints. Never request additional depots from Steam to rank them.
+    internal IReadOnlyDictionary<string, ManifestFile>? GetLocalFiles(IReadOnlyList<string> ids, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            ValidateSnapshot(ids);
+            var snapshot = new SteamManifest[DepotIds.Length];
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var request = new ManifestRequest(DepotIds[i], ids[i]);
+                if (!_loaded.TryGetValue(request, out var manifest))
+                {
+                    manifest = Find(request, token);
+                    if (manifest is null) return null;
+                    _loaded[request] = manifest;
+                }
+                snapshot[i] = manifest;
+            }
+            return ManifestRollbackPlanner.Merge(snapshot);
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException) { return null; }
+    }
+
     private async Task FetchAsync(IReadOnlyList<ManifestRequest> requests, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -195,7 +220,7 @@ internal static class ManifestRollbackPlanner
             files.Sum(path => desired[path].Size), desired.Values.Sum(file => file.Size));
     }
 
-    private static Dictionary<string, ManifestFile> Merge(SteamManifest[] manifests)
+    internal static Dictionary<string, ManifestFile> Merge(SteamManifest[] manifests)
     {
         if (manifests.Length != SteamManifestCache.DepotIds.Length ||
             manifests.Where((manifest, index) => manifest.DepotId != SteamManifestCache.DepotIds[index]).Any())

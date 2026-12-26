@@ -79,10 +79,38 @@ internal static class UiText
             "Checking the destination folder…",
             "Проверяем папку назначения…",
             "Comprobando la carpeta de destino…"),
+        ["DetectedInstallation"] = (
+            "Detected DOOM Eternal installation — {0}",
+            "Найдена установка DOOM Eternal — {0}",
+            "Instalación de DOOM Eternal detectada — {0}"),
         ["CheckingLocalFiles"] = (
-            "Checking installed game files for this version…",
-            "Ищем в установках файлы выбранной версии…",
-            "Buscando archivos de esta versión en las instalaciones locales…"),
+            "Comparing local files with the selected version…",
+            "Сравниваем локальные файлы с выбранной версией…",
+            "Comparando los archivos locales con la versión seleccionada…"),
+        ["ActiveSource"] = (
+            "File source · {0} · {1}",
+            "Источник файлов · {0} · {1}",
+            "Origen de archivos · {0} · {1}"),
+        ["SizeGB"] = ("{0:F2} GB", "{0:F2} ГБ", "{0:F2} GB"),
+        ["SizeMB"] = ("{0:F2} MB", "{0:F2} МБ", "{0:F2} MB"),
+        ["SizeKB"] = ("{0:F2} KB", "{0:F2} КБ", "{0:F2} kB"),
+        ["SizeBytes"] = ("{0} B", "{0} Б", "{0} B"),
+        ["CheckingSource"] = (
+            "Checking source · {0} · up to {1} · {2}",
+            "Проверяем источник · {0} · до {1} · {2}",
+            "Comprobando origen · {0} · hasta {1} · {2}"),
+        ["CopiedFromSource"] = (
+            "Files copied · {0} ({1}) from {2}",
+            "Скопировано файлов · {0} ({1}) из {2}",
+            "Archivos copiados · {0} ({1}) de {2}"),
+        ["NoSourceMatches"] = (
+            "No files passed verification in {0}",
+            "Ни один файл не прошёл проверку в {0}",
+            "Ningún archivo superó la verificación en {0}"),
+        ["KeptInDestination"] = (
+            "Verified files kept in the destination · {0} ({1})",
+            "Проверено и сохранено в папке назначения · {0} ({1})",
+            "Archivos verificados en el destino · {0} ({1})"),
         ["SearchingDrive"] = (
             "Searching drive {0} for matching game files…",
             "Ищем подходящие файлы игры на диске {0}…",
@@ -100,9 +128,9 @@ internal static class UiText
             "Запускаем DepotDownloader для загрузки из Steam (до 16 частей одновременно)…",
             "Iniciando DepotDownloader para la descarga de Steam (hasta 16 fragmentos en paralelo)…"),
         ["ReusedCount"] = (
-            "Available locally: {0} files ({1:F2} GB).",
-            "Найдено локально: {0} файлов ({1:F2} ГБ).",
-            "Archivos disponibles en el disco: {0} ({1:F2} GB)."),
+            "Files available locally · {0} ({1})",
+            "Найдено файлов локально · {0} ({1})",
+            "Archivos disponibles en el disco · {0} ({1})"),
         ["AppUpdateTitle"] = (
             "EternalDownpatcher update",
             "Обновление EternalDownpatcher",
@@ -136,9 +164,9 @@ internal static class UiText
         ["SelectGameFolder"] = ("Select game folder", "Выбрать папку DOOM Eternal", "Seleccionar carpeta de DOOM Eternal"),
         ["ReuseFilesFrom"] = ("Reuse files from…", "Использовать файлы из…", "Reutilizar archivos de…"),
         ["ReuseFilesFromHint"] = (
-            "Matching files are found automatically. You can choose which folder to check first. The destination below stays the same.",
-            "Программа сама найдёт подходящие файлы. Можно выбрать папку, которую она проверит первой. Путь назначения внизу не изменится.",
-            "Se buscan archivos compatibles automáticamente. Puedes elegir qué carpeta comprobar primero. El destino de abajo no cambiará."),
+            "Auto starts with the folder likely to supply the most data for this version, then checks the others. Choose a folder to give it priority. The destination stays the same.",
+            "Авто сначала проверит папку, где ожидается больше всего нужных данных, затем остальные. Можно выбрать первую папку вручную. Путь назначения не изменится.",
+            "El modo automático empieza por la carpeta que puede aportar más datos para esta versión y luego comprueba las demás. Elige una carpeta para darle prioridad. El destino no cambia."),
         ["GameVersion"] = ("Game Version *", "Версия игры *", "Versión del juego *"),
         ["TargetVersion"] = ("Target version *", "Целевая версия *", "Versión de destino *"),
         ["SteamUsername"] = ("Steam Account Name *", "Логин Steam *", "Nombre de cuenta Steam *"),
@@ -216,9 +244,9 @@ internal static class UiText
             "Файлов выбрано для патча — {0} из {1} ({2:F2} ГБ на диске).",
             "El parche incluye {0} de {1} archivos ({2:F2} GB en disco)."),
         ["RemainingAfterReuse"] = (
-            "Files left for DepotDownloader to check — {0} ({1:F2} GB on disk).",
-            "Файлов для проверки через DepotDownloader осталось {0} ({1:F2} ГБ на диске).",
-            "Archivos pendientes de comprobar con DepotDownloader — {0} ({1:F2} GB en disco)."),
+            "Files left for DepotDownloader to check · {0} ({1} on disk)",
+            "Осталось файлов для проверки через DepotDownloader · {0} ({1} на диске)",
+            "Archivos pendientes de comprobar con DepotDownloader · {0} ({1} en disco)"),
         ["ManifestPreparationNotice"] = (
             "Matching files are kept. If the source version cannot be compared, the full target file set is used.",
             "Совпадающие файлы сохраняются. Если сравнить исходную версию не удастся, используется полный набор файлов выбранной версии.",

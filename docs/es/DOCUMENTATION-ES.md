@@ -79,7 +79,9 @@ Pulsa el engranaje para abrir **Configuración**. Pulsa **OK** para guardar los 
 
 En los tres modos, **Reutilizar archivos de…** elige la primera carpeta en la que se buscarán archivos compatibles. El campo inferior indica el destino. **Descargar todo** crea una copia allí. **Aplicar parche** y **Actualizar** modifican el juego de esa carpeta. Usa carpetas separadas. Para quitar la preferencia, elige **Reutilizar archivos de… → Buscar archivos compatibles automáticamente**.
 
-El programa busca instalaciones en las bibliotecas de Steam y en las carpetas conocidas. Compara los tamaños y los hashes SHA-1 de los archivos con los manifiestos de Steam de la versión elegida. Puede combinar archivos de varias copias y descargar el resto. El **Registro** indica cuántos datos se han reutilizado. Para crear una copia independiente necesitas espacio para el juego completo.
+Con **Origen de archivos: Automático**, el programa compara las copias de las bibliotecas de Steam y las carpetas conocidas antes de cada operación. Empieza por la carpeta que puede aportar más datos de los que faltan para la descarga o el parche. La estimación se basa en las rutas, los tamaños y los manifiestos de Steam disponibles en el equipo. Después busca los archivos que faltan en las demás copias.
+
+La ventana muestra la carpeta que se está comprobando. El **Registro** indica la estimación, los archivos copiados de cada carpeta y lo que queda para Steam. El programa comprueba el SHA-1 de cada archivo con el manifiesto de la versión elegida antes de aceptarlo. Para crear una copia independiente necesitas espacio para el juego completo.
 
 #### ¿Cuántos datos puedo reutilizar?
 

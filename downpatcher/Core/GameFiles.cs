@@ -275,6 +275,13 @@ internal static class GameDownloadOperation
 
 internal readonly record struct LocalFileProgress(string Path, bool Copying, long Bytes, long Size);
 
+internal sealed record LocalSourceOptions(
+    string? PreferredFolder = null,
+    Func<string, IReadOnlyDictionary<string, ManifestFile>?>? LookupFiles = null,
+    Action<string, long>? Checking = null,
+    Action<string, int, long>? Copied = null,
+    Action<int, long>? Kept = null);
+
 internal static class DownloadedPayload
 {
     internal static async Task<(HashSet<string> Paths, long Bytes)> ReuseFromInstallationAsync(string source, string output,
@@ -385,11 +392,51 @@ internal static class DownloadedPayload
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
+    private sealed record SourceFiles(string Folder, ManifestFile[] Files, bool Fallback, bool Known);
+
+    private static List<SourceFiles> InspectSources(IEnumerable<string> sources, ManifestFile[] missing,
+        IReadOnlySet<string>? matchingSources, LocalSourceOptions? options, CancellationToken token)
+    {
+        var candidates = new List<SourceFiles>();
+        if (missing.Length == 0) return candidates;
+        foreach (string folder in sources.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Directory.Exists(folder)) continue;
+            bool preferred = string.Equals(folder, options?.PreferredFolder, StringComparison.OrdinalIgnoreCase);
+            bool exact = matchingSources?.Contains(folder) == true;
+            var known = preferred || exact ? null : options?.LookupFiles?.Invoke(folder);
+            List<ManifestFile> likely = [], fallback = [];
+            foreach (var file in missing)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    var local = new FileInfo(PathSafety.Resolve(folder, file.Path));
+                    if (!local.Exists || local.Length != file.Size ||
+                        (local.Attributes & (FileAttributes.Offline | FileAttributes.ReparsePoint)) != 0) continue;
+                }
+                catch (Exception error) when (IsSourceError(error)) { continue; }
+
+                // A different build can have a file of exactly the same size. Try it last,
+                // without ruling out a repaired or mixed installation. Always verify the actual bytes.
+                if (known is not null && (!known.TryGetValue(file.Path, out var original) ||
+                    original.Size != file.Size || !file.Sha1.Equals(original.Sha1, StringComparison.OrdinalIgnoreCase)))
+                    fallback.Add(file);
+                else
+                    likely.Add(file);
+            }
+            if (likely.Count > 0) candidates.Add(new(folder, [.. likely], false, exact || known is not null));
+            if (fallback.Count > 0) candidates.Add(new(folder, [.. fallback], true, false));
+        }
+        return candidates;
+    }
+
     internal static async Task<(HashSet<string> Paths, long Bytes)> ReuseFromCopiesAsync(IEnumerable<string> sources,
         string output, ManifestFile[] targets, CancellationToken token, Action<LocalFileProgress>? progress = null, bool reuseDestination = false,
         IEnumerable<string>? searchRoots = null, Action<string>? scanningDrive = null, bool inPlace = false,
         IReadOnlySet<string>? matchingSources = null, IEnumerable<string>? rememberedFolders = null,
-        Action<string>? foundFolder = null)
+        Action<string>? foundFolder = null, LocalSourceOptions? options = null)
     {
         var reused = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long bytes = 0;
@@ -402,16 +449,30 @@ internal static class DownloadedPayload
                 bytes += file.Size;
             }
         }
-        foreach (var source in sources.Distinct(StringComparer.OrdinalIgnoreCase))
+        if (reused.Count > 0) options?.Kept?.Invoke(reused.Count, bytes);
+        var missing = targets.Where(file => !reused.Contains(file.Path)).ToArray();
+        var candidates = InspectSources(sources, missing, matchingSources, options, token);
+        while (candidates.Count > 0 && reused.Count < targets.Length)
         {
             token.ThrowIfCancellationRequested();
-            if (reused.Count == targets.Length) break;
-            if (!Directory.Exists(source)) continue;
-            var result = await ReuseFromInstallationAsync(source, output, targets.Where(file => !reused.Contains(file.Path)), token, progress, replaceMismatches: reuseDestination,
-                matchingVersion: matchingSources?.Contains(source) == true)
-                .ConfigureAwait(false);
+            // After each copy, rank only the bytes the remaining folders can still contribute.
+            var next = candidates.Select(source => (Source: source, Files: source.Files.Where(file => !reused.Contains(file.Path)).ToArray()))
+                .Where(item => item.Files.Length > 0)
+                .OrderByDescending(item => string.Equals(item.Source.Folder, options?.PreferredFolder, StringComparison.OrdinalIgnoreCase))
+                .ThenBy(item => item.Source.Fallback)
+                .ThenByDescending(item => item.Files.Sum(file => file.Size))
+                .ThenByDescending(item => matchingSources?.Contains(item.Source.Folder) == true)
+                .ThenByDescending(item => item.Source.Known)
+                .FirstOrDefault();
+            if (next.Source is null) break;
+            candidates.Remove(next.Source);
+            string source = next.Source.Folder;
+            options?.Checking?.Invoke(source, next.Files.Sum(file => file.Size));
+            var result = await ReuseFromInstallationAsync(source, output, next.Files, token, progress,
+                replaceMismatches: reuseDestination, matchingVersion: matchingSources?.Contains(source) == true).ConfigureAwait(false);
             reused.UnionWith(result.Paths);
             bytes += result.Bytes;
+            options?.Copied?.Invoke(source, result.Paths.Count, result.Bytes);
         }
         if (searchRoots is not null && reused.Count < targets.Length)
         {

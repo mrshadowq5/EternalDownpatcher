@@ -264,6 +264,12 @@ public sealed partial class MainForm : Form
         UpdateRequiredFieldsStatus();
     }
 
+    private void ShowActiveSource(string folder, string version)
+    {
+        _reuseSourceLabel.Text = LF("ActiveSource", version, ShortSourcePath(folder));
+        _versionToolTip.SetToolTip(_reuseSourceLabel, folder);
+    }
+
     private void UpdateReuseSource()
     {
         string hint = L("ReuseFilesFromHint");

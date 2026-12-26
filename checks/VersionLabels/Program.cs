@@ -1161,6 +1161,52 @@ internal static class Checks
         Assert(Field<string?>(form, "_reuseSourceFolder") is null && label.Text == automatic && SourceHint().Contains(" game folders available for reuse.") &&
             Field<ToolTip>(form, "_versionToolTip").GetToolTip(label) == SourceHint() &&
             prefs.GameFolder == target && output.Text == standalone, "Automatic search changed the selected installation or destination");
+
+        // Exercise the same background comparison and UI callbacks used by all three operations.
+        _ = form.Handle;
+        var all = Value<Array>(reading, "Result");
+        var fixtures = Array.CreateInstance(all.GetType().GetElementType()!, 2);
+        fixtures.SetValue(all.GetValue(Array.IndexOf(folders, source)), 0);
+        fixtures.SetValue(all.GetValue(Array.IndexOf(folders, other)), 1);
+        File.WriteAllBytes(Path.Combine(other, "test.bin"), wanted);
+        File.WriteAllBytes(Path.Combine(other, "extra.bin"), wanted);
+        var cache = new SteamManifestCache(scratch, [], null);
+        var log = Field<TextBox>(form, "_consoleBox");
+        var active = new List<string>();
+        label.TextChanged += (_, _) => active.Add(label.Text);
+        // The marshalling window belongs to this UI thread and is shared by the following checks.
+        var context = SynchronizationContext.Current as WindowsFormsSynchronizationContext ?? new WindowsFormsSynchronizationContext();
+        foreach (var (mode, language) in new[] { ("_downloadAllFilesRadioButton", "en"),
+            ("_patchExistingRadioButton", "ru"), ("_upgradeRadioButton", "es") })
+        {
+            prefs.Language = language;
+            Field<RadioButton>(form, mode).Checked = true;
+            Call(form, "ApplyLanguage");
+            string destination = Directory.CreateDirectory(Path.Combine(scratch, "reuse-ui-" + language)).FullName;
+            string original = output.Text;
+            active.Clear(); log.Clear();
+            // DoEvents can remove the WinForms context between operations without an Application.Run loop.
+            var previousContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(context);
+            try
+            {
+                var reuse = (Task)Call(form, "ReuseLocalFilesAsync", fixtures, cache, destination,
+                    new[] { file, file with { Path = "extra.bin" } }, CancellationToken.None,
+                    new HashSet<string>(), mode != "_downloadAllFilesRadioButton", false, false)!;
+                WaitForUiTask(reuse);
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+            string size = string.Format(MainForm.T(language, "SizeBytes"), 6);
+            string checking = string.Format(MainForm.T(language, "CheckingSource"), MainForm.T(language, "UnknownVersion"), size, other);
+            string copied = string.Format(MainForm.T(language, "CopiedFromSource"), 2, size, other);
+            Assert(log.Text.Contains(checking) && log.Text.IndexOf(copied, StringComparison.Ordinal) >
+                log.Text.IndexOf(checking, StringComparison.Ordinal) && !log.Text.Contains(source),
+                $"The source log did not distinguish potential and copied data in {mode}. Expected {checking} then {copied}. Got {log.Text}");
+            Assert(active.Any(text => text.EndsWith(Path.GetFileName(other))) && label.Text == MainForm.T(language, "AutoSource") &&
+                output.Text == original && Field<string?>(form, "_reuseSourceFolder") is null &&
+                File.ReadAllBytes(Path.Combine(destination, "extra.bin")).SequenceEqual(wanted),
+                "The active source was missing, became permanent or changed the destination in " + mode);
+        }
     }
 
     private static void CheckUpgradeTargets(string scratch)

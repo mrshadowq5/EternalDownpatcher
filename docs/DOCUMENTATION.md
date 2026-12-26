@@ -77,7 +77,9 @@ Click the gear icon to open **Settings**. Click **OK** to save changes. Preferen
 
 In all three modes, **Reuse files from…** selects the first folder to check for matching files. The lower field is the destination. **Download All Files** creates a copy there. **Downpatch** and **Upgrade** modify the game there. Keep the two folders separate. To clear the preferred source, choose **Reuse files from… → Find matching files automatically**.
 
-The app looks in Steam libraries and known game folders. It checks sizes and SHA-1 hashes against the target Steam manifests, combines matching files from multiple copies and downloads the rest. **Output Log** shows how much data the app reused. A separate copy still needs space for the entire game.
+With **File source: Auto**, the app compares Steam libraries and known game folders before each operation. It starts with the folder likely to provide the most missing data for the selected version. Only files needed for this download or patch count. The estimate uses paths, sizes and locally available Steam manifests. The app checks other copies for any files still missing.
+
+The window shows the folder being checked. **Output Log** lists the estimate, the files actually copied from each folder and what remains for Steam. The app verifies each file against the target SHA-1 before accepting it. A separate copy still needs space for the entire game.
 
 #### How much data can I reuse?
 
