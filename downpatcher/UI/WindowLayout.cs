@@ -279,14 +279,14 @@ public sealed partial class MainForm : Form
         }
         else
         {
-            _reuseSourceLabel.Text = "";
+            _reuseSourceLabel.Text = L("AutoSource");
             string[] sources = _discoveredFolders.Concat(KnownFolders()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (sources.Length == 1)
-                hint = LF("LocalSource", sources[0]) + Environment.NewLine + hint;
+                hint = LF("AvailableSource", sources[0]) + Environment.NewLine + hint;
             else if (sources.Length > 1)
                 hint = LF("AvailableSources", sources.Length) + Environment.NewLine + hint;
         }
-        _versionToolTip.SetToolTip(_reuseSourceLabel, selected);
+        _versionToolTip.SetToolTip(_reuseSourceLabel, selected ?? hint);
         _versionToolTip.SetToolTip(_reuseFilesButton, hint);
         _reuseFilesButton.AccessibleDescription = hint;
     }

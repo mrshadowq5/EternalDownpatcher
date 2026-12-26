@@ -124,43 +124,95 @@ public sealed partial class MainForm
         WriteLog($"Download folder: {_downpatchFolderTextBox.Text}");
     }
 
+    // Menu previews are short lived and never used for download or installation checks.
+    private Task<LocalCopy[]>? _folderMenuLookup;
+    private long _folderMenuLookupStarted;
+
     private async void ShowGameFolders(Button picker, bool forReuse)
     {
         if (_readingFolders || _isRunning || !picker.Enabled) return;
-        _readingFolders = true;
+        var menu = CreateFolderMenu(forReuse);
+        menu.Closed += (_, _) => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(menu.Dispose)); else menu.Dispose(); };
+        menu.Show(picker, new Point(picker.Width, picker.Height), ToolStripDropDownDirection.BelowLeft);
+
+        // Paint paths before starting any Steam discovery or executable hashing.
+        if (!menu.Visible) return;
+        var lookup = _folderMenuLookup;
+        if (lookup is null || lookup.IsCompleted && Environment.TickCount64 - _folderMenuLookupStarted >= 30_000)
+        {
+            _folderMenuLookupStarted = Environment.TickCount64;
+            lookup = _folderMenuLookup = ReadCopiesAsync();
+        }
         try
         {
-            var copies = await ReadCopiesAsync();
-            if (IsDisposed || Disposing || _isRunning || !picker.Enabled || (!forReuse && _downloadAllFilesRadioButton.Checked)) return;
+            var copies = await lookup;
+            if (IsDisposed || Disposing || _isRunning || _readingFolders || lookup != _folderMenuLookup) return;
+            _discoveredFolders = copies.Select(c => c.Folder).ToArray();
             UpdateReuseSource();
-            string? selected = forReuse ? _reuseSourceFolder : _doomRootFolder;
-            async Task BrowseAsync()
-            {
-                var path = SelectFolder(L(forReuse ? "ReuseFilesFrom" : "SelectGameFolder"), selected ?? "");
-                if (path is not null) await ChooseGameFolderAsync(path, forReuse);
-            }
-            if (copies.Length == 0 && (!forReuse || selected is null)) { await BrowseAsync(); return; }
-            var menu = new ContextMenuStrip();
-            if (forReuse)
-            {
-                var automatic = new ToolStripMenuItem(L("AutoReuse")) { Checked = selected is null };
-                automatic.Click += async (_, _) => await ChooseGameFolderAsync(null, forReuse: true);
-                menu.Items.Add(automatic);
-                menu.Items.Add(new ToolStripSeparator());
-            }
+            if (!menu.IsDisposed && menu.Visible) UpdateFolderItems(menu, forReuse, copies);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            if (lookup == _folderMenuLookup) _folderMenuLookup = null;
+            if (!IsDisposed && !Disposing) WriteLog(error.Message);
+        }
+    }
+
+    private ContextMenuStrip CreateFolderMenu(bool forReuse)
+    {
+        string? selected = forReuse ? _reuseSourceFolder : _doomRootFolder;
+        var menu = new ContextMenuStrip { Font = Font, ShowImageMargin = false, ShowCheckMargin = true };
+        if (!SystemInformation.HighContrast)
+        {
+            var palette = GetThemePalette(_targetDarkTheme);
+            menu.BackColor = palette.InputBack;
+            menu.ForeColor = palette.InputFore;
+            menu.Renderer = new FolderMenuRenderer(palette);
+        }
+        if (forReuse)
+        {
+            var automatic = new ToolStripMenuItem(L("AutoReuse")) { Checked = selected is null };
+            automatic.Click += async (_, _) => await ChooseGameFolderAsync(null, forReuse: true);
+            menu.Items.Add(automatic);
+            menu.Items.Add(new ToolStripSeparator());
+        }
+        menu.Items.Add(L("BrowseGameFolder"), null, async (_, _) =>
+        {
+            var path = SelectFolder(L(forReuse ? "ReuseFilesFrom" : "SelectGameFolder"), selected ?? "");
+            if (path is not null) await ChooseGameFolderAsync(path, forReuse);
+        });
+        var snapshot = _folderMenuLookup is { IsCompletedSuccessfully: true } cached ? cached.Result : [];
+        var paths = _discoveredFolders.Concat(_sessionFolders).Append(selected ?? "")
+            .Where(p => p.Length != 0).Distinct(StringComparer.OrdinalIgnoreCase);
+        UpdateFolderItems(menu, forReuse, paths.Select(path => new LocalCopy(path,
+            snapshot.FirstOrDefault(c => string.Equals(c.Folder, path, StringComparison.OrdinalIgnoreCase))?.Version ??
+            (string.Equals(path, _doomRootFolder, StringComparison.OrdinalIgnoreCase) ? _installedVersion : null))), pending: true);
+        return menu;
+    }
+
+    private void UpdateFolderItems(ContextMenuStrip menu, bool forReuse, IEnumerable<LocalCopy> copies, bool pending = false)
+    {
+        string? selected = forReuse ? _reuseSourceFolder : _doomRootFolder;
+        var entries = menu.Items.OfType<ToolStripMenuItem>().Where(i => i.Tag is string)
+            .ToDictionary(i => (string)i.Tag!, StringComparer.OrdinalIgnoreCase);
+        menu.SuspendLayout();
+        try
+        {
             foreach (var copy in copies)
             {
-                var item = new ToolStripMenuItem($"{copy.Version?.DisplayName ?? L("UnknownVersion")}   {copy.Folder.Replace("&", "&&")}");
+                if (!entries.TryGetValue(copy.Folder, out var item))
+                {
+                    if (entries.Count == 0) menu.Items.Add(new ToolStripSeparator());
+                    item = new ToolStripMenuItem(copy.Folder.Replace("&", "&&")) { Tag = copy.Folder };
+                    item.Click += async (_, _) => await ChooseGameFolderAsync(copy.Folder, forReuse);
+                    menu.Items.Add(item);
+                    entries.Add(copy.Folder, item);
+                }
                 item.Checked = string.Equals(selected, copy.Folder, StringComparison.OrdinalIgnoreCase);
-                item.Click += async (_, _) => await ChooseGameFolderAsync(copy.Folder, forReuse);
-                menu.Items.Add(item);
+                item.ShortcutKeyDisplayString = copy.Version?.DisplayName ?? (pending ? "…" : L("UnknownVersion"));
             }
-            if (copies.Length > 0) menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(L("BrowseGameFolder"), null, async (_, _) => await BrowseAsync());
-            menu.Closed += (_, _) => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(menu.Dispose)); else menu.Dispose(); };
-            menu.Show(picker, 0, picker.Height);
         }
-        finally { _readingFolders = false; }
+        finally { menu.ResumeLayout(); }
     }
 
     // Returns true when the user has opened an installation or cancelled the operation.

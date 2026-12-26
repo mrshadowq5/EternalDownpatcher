@@ -765,6 +765,7 @@ public sealed partial class MainForm : Form
     private void SetRunningState(bool isRunning)
     {
         _isRunning = isRunning;
+        if (isRunning) _folderMenuLookup = null;
         UpdateActionButton();
         UpdateVersionPicker();
         _steamUsernameTextBox.Enabled = !isRunning;
@@ -844,6 +845,7 @@ public sealed partial class MainForm : Form
         _versions.Clear();
         _versions.AddRange(versions);
         _catalogRevision++;
+        _folderMenuLookup = null;
         if (_installedVersion is not null)
             _installedVersion = _versions.FirstOrDefault(v => v.ManifestIds.SequenceEqual(_installedVersion.ManifestIds));
         if (_doomRootFolder is not null && _selectionTask.IsCompleted && !_isRunning)
@@ -1591,19 +1593,18 @@ public sealed partial class MainForm
         .Append(_userSettings.RememberGameFolder ? _userSettings.GameFolder : "").Append(_doomRootFolder ?? "").Where(path => !string.IsNullOrWhiteSpace(path))
         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    private async Task RefreshDiscoveredFoldersAsync()
+    private Task<string[]> FindGameFoldersAsync()
     {
         var known = KnownFolders();
-        var paths = await Task.Run(() => SteamGameFolders.Find(SteamGameFolders.DefaultRoots(), known));
-        if (IsDisposed || Disposing) return;
-        _discoveredFolders = paths;
+        return Task.Run(() => SteamGameFolders.Find(SteamGameFolders.DefaultRoots(), known));
     }
 
     private async Task DiscoverAtStartupAsync()
     {
         int initialRequest = _selectionRequest;
-        await RefreshDiscoveredFoldersAsync();
+        var paths = await FindGameFoldersAsync();
         if (IsDisposed || Disposing || _isRunning || _readingFolders || initialRequest != _selectionRequest) return;
+        _discoveredFolders = paths;
         string? remembered = _userSettings.RememberGameFolder ? _userSettings.GameFolder : null;
         if (!string.IsNullOrWhiteSpace(remembered) && Path.IsPathFullyQualified(remembered))
         {
@@ -1617,7 +1618,7 @@ public sealed partial class MainForm
     private void TrackFolder(string path, bool preferred)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        _sessionFolders.Add(path);
+        if (_sessionFolders.Add(path)) _folderMenuLookup = null;
         if (!_userSettings.RememberGameFolder) return;
         var known = (_userSettings.KnownGameFolders ?? []).Append(path).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (known.Length == (_userSettings.KnownGameFolders?.Length ?? 0) &&
@@ -1659,9 +1660,10 @@ public sealed partial class MainForm
 
     private async Task<LocalCopy[]> ReadCopiesAsync(DownpatchVersion? requested = null)
     {
-        await RefreshDiscoveredFoldersAsync();
+        var folders = await FindGameFoldersAsync();
+        // A menu scan is only a preview. Starting a download always obtains a fresh list.
+        if (requested is not null && !IsDisposed && !Disposing) _discoveredFolders = folders;
         var versions = _versions.ToArray();
-        var folders = _discoveredFolders;
         return await Task.Run(() => folders.Select(folder =>
         {
             try

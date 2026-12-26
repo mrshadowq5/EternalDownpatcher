@@ -996,7 +996,8 @@ internal static class Checks
         {
             settings.Language = language;
             Call(form, "ApplyLanguage");
-            Assert(source.Visible && source.Text == caption && hints.GetToolTip(source) == MainForm.T(language, "ReuseFilesFromHint") &&
+            Assert(source.Visible && source.Text == caption && sourceLabel.Text == MainForm.T(language, "AutoSource") &&
+                hints.GetToolTip(source) == MainForm.T(language, "ReuseFilesFromHint") &&
                 source.AccessibleDescription == hints.GetToolTip(source), "Wrong file source label or hint in " + language);
             Assert(TextRenderer.MeasureText(source.Text, source.Font).Width < source.Width &&
                 source.Right == picker.Right, "Reuse button is clipped or misaligned in " + language);
@@ -1055,19 +1056,35 @@ internal static class Checks
         foreach (string folder in new[] { source, other })
             File.WriteAllText(Path.Combine(folder, "DOOMEternalx64vk.exe"), "source fixture");
         output.Text = standalone;
-        Assert(label.Text == "", "No source path should be shown before discovery");
+        string automatic = MainForm.T("en", "AutoSource");
+        Assert(label.Text == automatic, "The default file source should be marked as automatic");
         typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { other });
         Call(form, "UpdateReuseSource");
-        string ExpectedSource(string path) => "Local source: " + Path.Combine("…", Path.GetFileName(scratch), Path.GetFileName(path));
+        string ExpectedSource(string path) => "Preferred source: " + Path.Combine("…", Path.GetFileName(scratch), Path.GetFileName(path));
         var sourceButton = Field<Button>(form, "_reuseFilesButton");
         string SourceHint() => Field<ToolTip>(form, "_versionToolTip").GetToolTip(sourceButton) ?? "";
-        Assert(label.Text == "" && SourceHint().Contains(other), "Automatic discovery should put the source path in the tooltip");
+        Assert(label.Text == automatic && SourceHint().Contains(other) && !SourceHint().Contains("Preferred source"),
+            "An automatically found folder appeared as a manual choice");
         typeof(MainForm).GetField("_discoveredFolders", Hidden)!.SetValue(form, new[] { other, source });
         Call(form, "UpdateReuseSource");
-        Assert(label.Text == "" && SourceHint().Contains("2 game folders available for reuse.") &&
+        Assert(label.Text == automatic && SourceHint().Contains("2 game folders available for reuse.") &&
             sourceButton.AccessibleDescription == SourceHint(), "The source count should appear only in the button hint");
         void Pick(string? path, bool forReuse) => WaitForUiTask((Task)Call(form, "ChooseGameFolderAsync", path, forReuse)!);
-        Pick(source, true);
+        foreach (bool dark in new[] { true, false })
+        {
+            Call(form, "ApplyTheme", dark);
+            using var menu = (ContextMenuStrip)Call(form, "CreateFolderMenu", true)!;
+            var palette = MainForm.GetThemePalette(dark);
+            Assert(SystemInformation.HighContrast || (menu.Renderer is FolderMenuRenderer &&
+                menu.BackColor == palette.InputBack && menu.ForeColor == palette.InputFore),
+                "The folder menu did not follow the active theme");
+            var items = menu.Items.OfType<ToolStripMenuItem>().ToArray();
+            Assert(items.Count(i => i.Checked) == 1 && items.First().Checked &&
+                items.First().Text == MainForm.T("en", "AutoReuse") &&
+                items.Count(i => i.Tag is string) == 2 && !Field<bool>(form, "_readingFolders"),
+                "Known folders and automatic mode should be available before checking versions");
+            if (!dark) items.Single(i => (string?)i.Tag == source).PerformClick();
+        }
         Assert(output.Text == standalone && Field<string?>(form, "_doomRootFolder") is null &&
             Field<object?>(form, "_installedVersion") is null && label.Text == ExpectedSource(source) &&
             SourceHint().Contains(source) && !SourceHint().Contains("folders available"),
@@ -1076,6 +1093,14 @@ internal static class Checks
         Assert(output.Text == "" && !combo.Enabled, "An optional source was used as the upgrade target");
         prefs.RememberGameFolder = true;
         Pick(target, false);
+        foreach (bool forReuse in new[] { true, false })
+        {
+            using var menu = (ContextMenuStrip)Call(form, "CreateFolderMenu", forReuse)!;
+            var entries = menu.Items.OfType<ToolStripMenuItem>().ToArray();
+            Assert((string?)entries.Single(i => i.Checked).Tag == (forReuse ? source : target) &&
+                entries.Any(i => i.Text == MainForm.T("en", "AutoReuse")) == forReuse,
+                "The source and destination menus share a selection or automatic mode");
+        }
         Assert(output.Text == target && prefs.GameFolder == target && Field<string>(form, "_reuseSourceFolder") == source,
             "Selecting the game changed the file source");
         var installed = Field<IList>(form, "_versions")[2]!;
@@ -1122,10 +1147,11 @@ internal static class Checks
             catch (InvalidOperationException error) { blocked = error.Message == MainForm.T("en", "ReuseFolderConflict"); }
             Assert(blocked, "A destination overlapping the explicit source was allowed");
         }
-        Pick(null, true);
+        using (var menu = (ContextMenuStrip)Call(form, "CreateFolderMenu", true)!)
+            menu.Items.OfType<ToolStripMenuItem>().First().PerformClick();
         Call(form, "ValidateReuseDestination", source);
-        Assert(Field<string?>(form, "_reuseSourceFolder") is null && label.Text == "" && SourceHint().Contains(" game folders available for reuse.") &&
-            string.IsNullOrEmpty(Field<ToolTip>(form, "_versionToolTip").GetToolTip(label)) &&
+        Assert(Field<string?>(form, "_reuseSourceFolder") is null && label.Text == automatic && SourceHint().Contains(" game folders available for reuse.") &&
+            Field<ToolTip>(form, "_versionToolTip").GetToolTip(label) == SourceHint() &&
             prefs.GameFolder == target && output.Text == standalone, "Automatic search changed the selected installation or destination");
     }
 

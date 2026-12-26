@@ -48,7 +48,9 @@ internal static class UiText
             "Choose a game folder.",
             "Выберите папку игры.",
             "Elige una carpeta del juego."),
-        ["LocalSource"] = ("Local source: {0}", "Источник файлов: {0}", "Origen local: {0}"),
+        ["AutoSource"] = ("File source: Auto", "Источник файлов: Авто", "Origen de archivos: Automático"),
+        ["LocalSource"] = ("Preferred source: {0}", "Приоритетная папка: {0}", "Origen preferido: {0}"),
+        ["AvailableSource"] = ("Available folder: {0}", "Доступная папка: {0}", "Carpeta disponible: {0}"),
         ["AvailableSources"] = (
             "{0} game folders available for reuse.",
             "Доступно папок с файлами игры: {0}.",
@@ -134,9 +136,9 @@ internal static class UiText
         ["SelectGameFolder"] = ("Select game folder", "Выбрать папку DOOM Eternal", "Seleccionar carpeta de DOOM Eternal"),
         ["ReuseFilesFrom"] = ("Reuse files from…", "Использовать файлы из…", "Reutilizar archivos de…"),
         ["ReuseFilesFromHint"] = (
-            "Choose another game folder to copy matching files from first. This leaves the destination below unchanged.",
-            "Выберите папку, откуда в первую очередь копировать подходящие файлы. Путь назначения внизу останется прежним.",
-            "Elige la carpeta de la que se copiarán primero los archivos compatibles. La ruta de destino de abajo no cambiará."),
+            "Matching files are found automatically. You can choose which folder to check first. The destination below stays the same.",
+            "Программа сама найдёт подходящие файлы. Можно выбрать папку, которую она проверит первой. Путь назначения внизу не изменится.",
+            "Se buscan archivos compatibles automáticamente. Puedes elegir qué carpeta comprobar primero. El destino de abajo no cambiará."),
         ["GameVersion"] = ("Game Version *", "Версия игры *", "Versión del juego *"),
         ["TargetVersion"] = ("Target version *", "Целевая версия *", "Versión de destino *"),
         ["SteamUsername"] = ("Steam Account Name *", "Логин Steam *", "Nombre de cuenta Steam *"),

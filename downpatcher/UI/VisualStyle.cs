@@ -5,6 +5,52 @@ using System.Runtime.InteropServices;
 
 namespace EternalDownpatcher.WinForms;
 
+internal sealed class FolderMenuRenderer(MainForm.ThemePalette palette) : ToolStripRenderer
+{
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) =>
+        e.Graphics.Clear(palette.InputBack);
+
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+    {
+        using var pen = new Pen(palette.InputBorder);
+        e.Graphics.DrawRectangle(pen, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+    }
+
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+    {
+        if (!e.Item.Selected && !e.Item.Pressed) return;
+        using var brush = new SolidBrush(e.Item.Pressed ? palette.ButtonDown : palette.ButtonHover);
+        e.Graphics.FillRectangle(brush, 2, 0, e.Item.Width - 4, e.Item.Height);
+    }
+
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+    {
+        e.TextColor = e.Item.Enabled ? palette.InputFore : palette.MutedTextColor;
+        base.OnRenderItemText(e);
+    }
+
+    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+    {
+        using var pen = new Pen(palette.InputBorder);
+        int y = e.Item.Height / 2;
+        e.Graphics.DrawLine(pen, 6, y, e.Item.Width - 6, y);
+    }
+
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+    {
+        var r = e.ImageRectangle;
+        float scale = r.Width / 16f;
+        using var pen = new Pen(palette.InputFore, Math.Max(1.5f, 1.8f * scale));
+        var state = e.Graphics.Save();
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        e.Graphics.DrawLines(pen, new PointF[] {
+            new(r.Left + 3 * scale, r.Top + 8 * scale), new(r.Left + 7 * scale, r.Top + 12 * scale),
+            new(r.Left + 14 * scale, r.Top + 4 * scale)
+        });
+        e.Graphics.Restore(state);
+    }
+}
+
 internal sealed class ModePanel : Panel
 {
     internal ModePanel()
