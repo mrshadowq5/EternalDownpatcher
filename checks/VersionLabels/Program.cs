@@ -152,6 +152,7 @@ internal static class Checks
         CheckWindowGradients();
         CheckUpdateButton(scratch);
         Task.Run(() => AppUpdateChecks.RunAsync(scratch)).GetAwaiter().GetResult();
+        CheckOperationMessages();
         CheckDownloaderErrorsAndLog();
         Console.WriteLine($"PASS: {_assertions} catalog and app checks passed");
     }
@@ -1388,6 +1389,47 @@ internal static class Checks
         Call(form, "SetRunningState", false);
         Call(form, "ApplyLanguage");
         Assert(status.Text == "Listo", "The form kept a Steam sign-in status after the operation");
+    }
+
+    private static void CheckOperationMessages()
+    {
+        using var form = NewCheckForm();
+        var prefs = Field<UserSettings>(form, "_userSettings");
+        var elapsed = new TimeSpan(0, 0, 18, 26, 7);
+        string Done(bool standalone, bool upgrade, TimeSpan time) =>
+            (string)Call(form, "CompletionMessage", standalone, upgrade, "4.1", time)!;
+        Assert(Done(true, false, elapsed) == "Download All Files completed in 18m 26s 007ms.",
+            "The completion text lost the operation name or milliseconds");
+        Assert(Done(false, false, TimeSpan.Zero) == "Downpatch completed in 0m 00s 000ms.",
+            "Unexpected time for a sub-millisecond operation");
+        Assert(Done(false, true, new TimeSpan(1, 2, 3, 4, 567)) == "Upgrade to 4.1 completed in 26h 3m 04s 567ms.",
+            "The upgrade message lost the version or wrapped after 24 hours");
+        foreach (var (language, time) in new[] { ("en", "18m 26s 007ms"), ("ru", "18 мин 26 с 007 мс"), ("es", "18 min 26 s 007 ms") })
+        {
+            prefs.Language = language;
+            string duration = (string)Call(form, "FormatElapsed", elapsed)!;
+            Assert(duration == time && Done(true, false, elapsed).Contains(time) && Done(false, false, elapsed).Contains(time) &&
+                Done(false, true, elapsed).Contains(time) && string.Format(MainForm.T(language, "BackupRestored"), duration).Contains(time),
+                "Missing localized time in a success message for " + language);
+        }
+
+        prefs.Language = "en";
+        var activity = new List<string>();
+        string? Filter(string text, bool manifestOnly = false) =>
+            (string?)Call(form, "FormatDepotOutput", text, manifestOnly, (Action<string>)activity.Add);
+        foreach (string routine in new[] { "Logging 'fixture' into Steam3...", "Done!", "Processing depot 782332",
+            "Got depot key for 782332 result: OK", "Got manifest request code for depot 782332 from app 782330, manifest 42, result: 123",
+            "Manifest 42 (05/22/2020 16:08:31)", @"Pre-allocating C:\fixture\game.bin", @"50.25% C:\fixture\game.bin",
+            "Depot 782332 - Downloaded 100 bytes (120 bytes uncompressed)" })
+            Assert(Filter(routine) is null, "Routine output leaked into the log: " + routine);
+        Assert(activity.SequenceEqual(["game.bin"]), "File progress should appear in the status row");
+        Assert(Filter("Total downloaded: 0 bytes (0 bytes uncompressed) from 1 depots", true) is null,
+            "Sign-in appeared to be a zero-byte game download");
+        Assert(Filter("Total downloaded: 7974775232 bytes (10276550025 bytes uncompressed) from 8 depots") ==
+            $"Downloaded from Steam · {7.974775232:F2} GB", "The transfer summary should report network bytes");
+        foreach (string diagnostic in new[] { "Got depot key for 782332 result: AccessDenied", "Connection timeout downloading chunk",
+            "Connecting to Steam3... Failed", "Steam Guard confirmation required", "Unexpected response" })
+            Assert(Filter(diagnostic)?.Contains(diagnostic) == true, "Missing diagnostic: " + diagnostic);
     }
 
     private static void CheckDownloaderErrorsAndLog()

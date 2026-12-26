@@ -712,21 +712,23 @@ internal static IEnumerable<string> LocalDriveRoots(IEnumerable<string>? exclude
 
 internal sealed class TransferProgress(string stage, long total, Action<string>? log)
 {
-    private readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
     private long bytes;
-    private long nextReport;
+    private int nextPercent = 25;
 
     internal void Add(int count)
     {
         bytes += count;
-        if (log is null || clock.ElapsedMilliseconds < nextReport) return;
-        Report();
-        nextReport = clock.ElapsedMilliseconds + 3000;
+        if (log is null || total <= 0 || bytes >= total) return;
+        int percent = (int)(100d * bytes / total);
+        if (percent < nextPercent) return;
+        log($"{stage}: {percent}%");
+        nextPercent = (percent / 25 + 1) * 25;
     }
 
-    internal void Finish() => Report();
-
-    private void Report() => log?.Invoke($"{stage}: {bytes:N0} / {total:N0} bytes ({clock.Elapsed:g})");
+    internal void Finish()
+    {
+        if (total > 0) log?.Invoke($"{stage}: 100%");
+    }
 }
 
 internal static class PatchBackup

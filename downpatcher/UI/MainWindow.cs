@@ -115,13 +115,7 @@ public sealed partial class MainForm : Form
         ApplyTheme(_userSettings.DarkMode);
         LoadVersions();
         _downloadAllFilesRadioButton.Checked = true;
-        WriteLog(L("WelcomeLog"));
-        WriteLog(LF("VersionLog", AppVersion));
-        WriteLog(L("SelectVersionLog"));
-        if (!_downloadAllFilesRadioButton.Checked)
-            WriteLog(L("SelectRootFolderLog"));
-        WriteLog(LF("WorkingFolderLog", GetAppWorkingFolder()));
-        WriteLog(LF("DefaultDownloadFolderLog", GetDefaultDownloadFolder()));
+        WriteLog(LF("VersionLog", AppVersion) + " · " + LF("LoadedVersionsLog", _versions.Count));
         _appUpdateTimer.Tick += InstallPendingAppUpdate;
         _appCheckCooldown.Tick += (_, _) =>
         {

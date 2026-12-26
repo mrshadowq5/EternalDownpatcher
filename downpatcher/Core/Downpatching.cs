@@ -66,11 +66,9 @@ public sealed partial class MainForm : Form
             return;
         }
 
+        var timer = Stopwatch.StartNew();
         bool completeBackup = await RestoreBackupFilesAsync(backupFolder, targetFolder, allowLegacy: legacy);
-        if (!completeBackup)
-            WriteLog(L("LegacyBackupWarning"));
-        WriteLog("Backup restored successfully.");
-        ShowRestoreCompleted(completeBackup);
+        ShowCompletion(LF("BackupRestored", FormatElapsed(timer.Elapsed)), completeBackup ? null : L("LegacyBackupWarning"));
     }
 
     private async Task<bool> RestoreBackupFilesAsync(string backupFolder, string targetFolder, bool allowLegacy = false)
@@ -96,7 +94,6 @@ public sealed partial class MainForm : Form
         {
             if (!reportFiles || !_isRestoringBackup || IsDisposed || Disposing) return;
             _gameFolderStatusLabel.Text = LF("RestoreProgress", update.CompletedFiles, update.TotalFiles);
-            if (update.CurrentFile is not null) WriteLog(LF("RestoreCurrentFile", update.CurrentFile));
         });
         bool complete;
         try
@@ -355,30 +352,21 @@ public sealed partial class MainForm : Form
             return;
         }
 
+        var operationTime = Stopwatch.StartNew();
         _operationCancellation = new CancellationTokenSource();
         DownpatchVersion? sourceVersion = downloadAllFiles ? null : _installedVersion;
         bool directFilesMayHaveChanged = false;
         SetRunningState(true);
         try
         {
-            WriteLog($"Mode: {(downloadAllFiles ? "Download All Files" : upgrade ? "Upgrade" : "Patch existing install")}");
-            WriteLog($"Selected version: {selectedVersion.DisplayName}");
+            string mode = L(downloadAllFiles ? "DownloadAllFiles" : upgrade ? "Upgrade" : "PatchExistingMode");
+            WriteLog($"{mode} · {selectedVersion.DisplayName}");
+            WriteLog(LF("DestinationLog", outputFolder));
             if (_userSettings.ReuseGameFiles)
                 WriteLog(_reuseSourceFolder is null ? L("AutoSource") : LF("LocalSource", _reuseSourceFolder));
-            WriteLog($"DepotDownloader: {depotDownloaderPath}");
-            if (downloadAllFiles)
-            {
-                WriteLog("Filelist: disabled");
-                WriteLog($"Download folder: {outputFolder}");
-            }
-            else
-            {
-                WriteLog($"DOOM Eternal root folder: {doomRootFolder}");
-            }
 
             if (directUpdate) WriteLog(L("DirectUpdateLog"));
             string username = _steamUsernameTextBox.Text.Trim(), password = _steamPasswordTextBox.Text;
-            var planningTime = Stopwatch.StartNew();
             var manifests = new SteamManifestCache(SteamManifestCache.DefaultRoot,
                 SteamManifestCache.FindExistingFolders(doomRootFolder, outputFolder)
                     .Concat(copies.SelectMany(copy => SteamManifestCache.FindExistingFolders(copy.Folder, outputFolder))),
@@ -423,7 +411,6 @@ public sealed partial class MainForm : Form
             bool stagedRollback = !downloadAllFiles && !upgrade && createBackup;
             ManifestSelection? selection = null;
             _gameFolderStatusLabel.Text = L("ManifestPlanning");
-            WriteLog(L("ManifestPlanning"));
             string[] required = selectedVersion.BuildId is null ? ["DOOMEternalx64vk.exe"] :
                 ["DOOMEternalx64vk.exe", "launcher/idTechLauncher.exe", "launcher/resources/app.asar"];
             try
@@ -448,14 +435,12 @@ public sealed partial class MainForm : Form
             _operationCancellation.Token.ThrowIfCancellationRequested();
             ApplyLanguage();
             _gameFolderStatusLabel.Text = L("CheckingOutputFolder");
-            WriteLog(_gameFolderStatusLabel.Text);
             var filesToApply = selection?.Files.ToList();
             if (selectedVersion.BuildId is not null) filesToApply?.Add(VersionReceiptName);
             var plan = new GameDownloadPlan(downloadAllFiles, createBackup,
                 downloadAllFiles ? outputFolder : null, doomRootFolder, selectedVersion.ManifestIds,
                 filesToApply, _userSettings.AutoCleanBackups, StandaloneSelection: downloadAllFiles ? selection : null);
 
-            WriteLog($"Planning and Steam access: {planningTime.Elapsed:g}");
             var verifiedStamps = createBackup && !downloadAllFiles
                 ? new Dictionary<string, PatchBackup.FileStamp>(StringComparer.OrdinalIgnoreCase) : null;
             var matchingSources = copies.Where(copy => copy.Version?.ManifestIds.SequenceEqual(selectedVersion.ManifestIds) == true)
@@ -471,13 +456,10 @@ public sealed partial class MainForm : Form
                         var needed = remaining.ToHashSet(StringComparer.OrdinalIgnoreCase);
                         targets = targets.Where(file => needed.Contains(file.Path)).ToArray();
                     }
-                    var reuseTime = Stopwatch.StartNew();
                     var reused = await ReuseLocalFilesAsync(copies, manifests, folder, targets, token, matchingSources,
                         reuseDestination: directUpdate || upgrade || reuseExistingOutput, searchDrives: _userSettings.SearchAllLocalDrives && !upgrade, inPlace: directUpdate);
-                    WriteLog($"Local file reuse: {reuseTime.Elapsed:g}");
-                    WriteLog(LF("ReusedCount", reused.Paths.Count, LocalSize(reused.Bytes)));
                     var missing = targets.Where(file => !reused.Paths.Contains(file.Path)).ToArray();
-                    WriteLog(LF("RemainingAfterReuse", missing.Length, LocalSize(missing.Sum(file => file.Size))));
+                    WriteLog(LF("ReuseSummary", reused.Paths.Count, LocalSize(reused.Bytes), missing.Length, LocalSize(missing.Sum(file => file.Size))));
                     if (upgrade || reused.Paths.Count != 0) remaining = missing.Select(file => file.Path).ToArray();
                 }
                 if (remaining is { Length: 0 }) return;
@@ -485,25 +467,21 @@ public sealed partial class MainForm : Form
                 {
                     fileListPath ??= Path.Combine(Path.GetTempPath(), "EternalDownpatcher-" + Guid.NewGuid().ToString("N") + ".filelist.txt");
                     await File.WriteAllLinesAsync(fileListPath, remaining, new System.Text.UTF8Encoding(false), token);
-                    WriteLog($"Filelist: {fileListPath}");
                 }
                 token.ThrowIfCancellationRequested();
                 _gameFolderStatusLabel.Text = L("StartingSteamDownload");
                 WriteLog(_gameFolderStatusLabel.Text);
-                var downloadTime = Stopwatch.StartNew();
                 await RunDepotDownloaderAsync(depotDownloaderPath, DepotIds, selectedVersion.ManifestIds,
                     fileListPath, verifyExisting, username,
                     password, rememberPassword: true, folder, token);
-                WriteLog($"Steam transfer: {downloadTime.Elapsed:g}");
             }
 
             directFilesMayHaveChanged = directUpdate;
-            GameDownloadResult completed = await GameDownloadOperation.ExecuteAsync(plan,
+            await GameDownloadOperation.ExecuteAsync(plan,
                 (folder, verifyExisting, token) =>
                     FetchFilesAsync(folder, downloadAllFiles ? null : selection!.Files, verifyExisting, token),
                 async (folder, token) =>
                 {
-                    var verificationTime = Stopwatch.StartNew();
                     // DepotDownloader can finish with a depot missing, so verification still needs all the target manifests
                     if (selection is null)
                     {
@@ -512,26 +490,29 @@ public sealed partial class MainForm : Form
                     }
                     _gameFolderStatusLabel.Text = L("VerifyingDownload");
                     WriteLog(L("VerifyingDownload"));
-                    Action<int, int, string> verificationProgress =
-                        (count, total, path) => WriteLogThreadSafe(LF("VerifyDownloadFile", count, total, path));
+                    IProgress<string> verifying = new Progress<string>(message =>
+                    {
+                        if (_isRunning && !token.IsCancellationRequested && !IsDisposed && !Disposing)
+                            _gameFolderStatusLabel.Text = message;
+                    });
+                    void VerificationProgress(int count, int total, string path) =>
+                        verifying.Report(LF("VerifyDownloadFile", count, total, path));
                     if (stagedRollback)
                     {
                         var repairs = await DownloadedPayload.VerifyStagedRollbackAsync(doomRootFolder!, folder, selection,
                             async paths =>
                             {
-                                verificationTime.Stop();
                                 await FetchFilesAsync(folder, paths, verifyExisting: true, token);
-                                verificationTime.Start();
                                 _gameFolderStatusLabel.Text = L("VerifyingDownload");
                                 WriteLog(_gameFolderStatusLabel.Text);
-                            }, token, verificationProgress, verifiedStamps, WriteLogThreadSafe);
+                            }, token, VerificationProgress, verifiedStamps);
                         filesToApply!.AddRange(repairs);
                     }
                     else
                     {
                         await Task.Run(() => directUpdate || downloadAllFiles
-                            ? DownloadedPayload.VerifyInstallationAsync(folder, selection, token, verificationProgress, WriteLogThreadSafe)
-                            : DownloadedPayload.VerifyAsync(folder, selection, token, verificationProgress, verifiedStamps, WriteLogThreadSafe), token);
+                            ? DownloadedPayload.VerifyInstallationAsync(folder, selection, token, VerificationProgress)
+                            : DownloadedPayload.VerifyAsync(folder, selection, token, VerificationProgress, verifiedStamps), token);
                         if (downloadAllFiles)
                             await Task.Run(() => GameDownloadOperation.VerifyStandaloneContents(folder, selection, VersionReceiptName, token), token);
                         else if (!directUpdate)
@@ -544,35 +525,23 @@ public sealed partial class MainForm : Form
                             throw new InvalidOperationException(L(directUpdate ? "DirectExecutableMismatch" : "DownloadedExecutableMismatch"));
                         SaveVersionReceipt(folder, selectedVersion, token);
                     }, token);
-                    WriteLog($"Verification: {verificationTime.Elapsed:g}");
                 },
                 () =>
                 {
                     _installedVersion = DetectInstalledVersion(doomRootFolder!);
                     if (_installedVersion is null || _installedVersion.Name != sourceVersion!.Name)
                         throw new InvalidOperationException(L("SourceVersionChanged"));
-                }, WriteLogThreadSafe, count =>
-                {
-                    if (count % 100 == 0) WriteLogThreadSafe($"Copied files: {count}");
-                }, _operationCancellation.Token, verifiedStamps);
-            WriteLog("Download completed.");
+                }, WriteLogThreadSafe, _ => { }, _operationCancellation.Token, verifiedStamps);
             if (downloadAllFiles)
-            {
                 TrackFolder(outputFolder, preferred: false);
-                WriteLog("steam_appid.txt created.");
-                WriteLog("Download All Files completed successfully.");
-                Dialogs.ShowInformation(this, "Download All Files completed successfully.");
-                return;
+            else
+            {
+                _installedVersion = DetectInstalledVersion(doomRootFolder!);
+                directFilesMayHaveChanged = false;
+                RefreshDownpatchVersions(logVersionDetails: false);
+                ApplyLanguage();
             }
-            int copiedFiles = completed.AppliedFiles;
-            _installedVersion = DetectInstalledVersion(doomRootFolder!);
-            RefreshDownpatchVersions();
-            ApplyLanguage();
-            if (directUpdate) WriteLog("Direct update completed in the selected game folder.");
-            else WriteLog($"Completed. Files copied: {copiedFiles}");
-            string success = upgrade ? LF("UpgradeDone", selectedVersion.DisplayName) : "Downpatch completed successfully.";
-            WriteLog(success);
-            Dialogs.ShowInformation(this, success);
+            ShowCompletion(CompletionMessage(downloadAllFiles, upgrade, selectedVersion.DisplayName, operationTime.Elapsed));
         }
         catch (OperationCanceledException)
         {
@@ -607,6 +576,15 @@ public sealed partial class MainForm : Form
         }
     }
 
+    private string FormatElapsed(TimeSpan elapsed)
+    {
+        string time = LF("ElapsedMinutes", elapsed.Minutes, elapsed.Seconds, elapsed.Milliseconds);
+        return elapsed.TotalHours >= 1 ? LF("ElapsedHours", (int)elapsed.TotalHours, time) : time;
+    }
+
+    private string CompletionMessage(bool standalone, bool upgrade, string version, TimeSpan elapsed) =>
+        LF(standalone ? "DownloadDone" : upgrade ? "UpgradeDone" : "DownpatchDone", FormatElapsed(elapsed), version);
+
     private string LocalSize(long bytes) => bytes switch
     {
         >= 1_000_000_000 => LF("SizeGB", bytes / 1_000_000_000d),
@@ -621,19 +599,13 @@ public sealed partial class MainForm : Form
         _gameFolderStatusLabel.Text = L("CheckingLocalFiles");
         WriteLog(_gameFolderStatusLabel.Text);
         var clock = Stopwatch.StartNew();
-        long nextUiUpdate = 0, nextLog = 0;
+        long nextUiUpdate = 0;
         bool active = true;
         IProgress<LocalFileProgress> ui = new Progress<LocalFileProgress>(file =>
         {
             if (!active || token.IsCancellationRequested || Disposing || IsDisposed) return;
             double fraction = file.Size == 0 ? 1 : (double)file.Bytes / file.Size;
-            string message = LF(file.Copying ? "CopyingLocalFile" : "CheckingLocalFile", fraction, file.Path);
-            _gameFolderStatusLabel.Text = message;
-            if (clock.ElapsedMilliseconds >= nextLog)
-            {
-                WriteLog(message);
-                nextLog = clock.ElapsedMilliseconds + 5000;
-            }
+            _gameFolderStatusLabel.Text = LF(file.Copying ? "CopyingLocalFile" : "CheckingLocalFile", fraction, file.Path);
         });
 
         void Report(LocalFileProgress file)
@@ -646,12 +618,15 @@ public sealed partial class MainForm : Form
 
         var versions = copies.ToDictionary(copy => copy.Folder, copy => copy.Version, StringComparer.OrdinalIgnoreCase);
         string[] paths = GetReuseSources(versions.Keys, matchingSources, folder);
+        var announced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var copied = new Dictionary<string, (int Count, long Bytes)>(StringComparer.OrdinalIgnoreCase);
         IProgress<(string Path, long Bytes)> sourceProgress = new Progress<(string Path, long Bytes)>(source =>
         {
             if (!active || token.IsCancellationRequested || Disposing || IsDisposed) return;
             string version = versions[source.Path]?.DisplayName ?? L("UnknownVersion");
             ShowActiveSource(source.Path, version);
-            WriteLog(LF("CheckingSource", version, LocalSize(source.Bytes), source.Path));
+            if (announced.Add(source.Path))
+                WriteLog(LF("CheckingSource", version, LocalSize(source.Bytes), source.Path));
         });
         // Post summaries to the same UI queue as the active source and per-file progress.
         IProgress<string> summary = new Progress<string>(message =>
@@ -661,8 +636,13 @@ public sealed partial class MainForm : Form
         var options = new LocalSourceOptions(_reuseSourceFolder,
             LookupFiles: path => versions[path] is { } version ? manifests.GetLocalFiles(version.ManifestIds, token) : null,
             Checking: (path, size) => sourceProgress.Report((path, size)),
-            Copied: (path, count, size) => summary.Report(count > 0
-                ? LF("CopiedFromSource", count, LocalSize(size), path) : LF("NoSourceMatches", path)),
+            Copied: (path, count, size) =>
+            {
+                // A last pass for same-size files from another build can revisit a successful source.
+                if (count == 0) return;
+                var previous = copied.GetValueOrDefault(path);
+                copied[path] = (previous.Count + count, previous.Bytes + size);
+            },
             Kept: (count, size) => summary.Report(LF("KeptInDestination", count, LocalSize(size))));
         string[] remembered = _userSettings.DriveSearchFolders ?? [];
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -675,9 +655,12 @@ public sealed partial class MainForm : Form
         });
         try
         {
-            return await Task.Run(() => DownloadedPayload.ReuseFromCopiesAsync(paths, folder, targets, token, Report,
+            var result = await Task.Run(() => DownloadedPayload.ReuseFromCopiesAsync(paths, folder, targets, token, Report,
                 reuseDestination, searchDrives ? DownloadedPayload.LocalDriveRoots(_userSettings.ExcludedDrives) : null, driveProgress.Report, inPlace,
                 matchingSources, remembered, path => found.Add(path), options), token);
+            foreach (var (path, total) in copied)
+                WriteLog(LF("CopiedFromSource", total.Count, LocalSize(total.Bytes), path));
+            return result;
         }
         finally
         {
@@ -700,6 +683,8 @@ public sealed partial class MainForm : Form
 
     private async Task InspectSelectionAsync(string selectedPath, bool manual, int request)
     {
+        string? previousFolder = _doomRootFolder;
+        string? previousVersion = _installedVersion?.DisplayName;
         try
         {
             // A catalog update can arrive while a large launcher file is being hashed.
@@ -738,12 +723,13 @@ public sealed partial class MainForm : Form
             return;
         }
         if (IsDisposed || Disposing || request != _selectionRequest) return;
+        if (!string.Equals(selectedPath, previousFolder, StringComparison.OrdinalIgnoreCase) || previousVersion != _installedVersion?.DisplayName)
+            WriteLog(LF("DetectedInstallation", selectedPath) + " · " + (_installedVersion?.DisplayName ?? L("UnknownVersion")));
         if (_installedVersion is null)
         {
             _gameFolderStatusLabel.Text = L("RootSelectedButVersionNotDetected");
             ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
             RefreshDownpatchVersions();
-            WriteLog(LF("DetectedInstallation", selectedPath));
             if (manual && _patchExistingRadioButton.Checked && !IsDirectUpdate && FindPendingVersion(selectedPath) is null) OfferFullDownloadForUnknownVersion();
             ApplyLanguage();
             return;
@@ -751,9 +737,7 @@ public sealed partial class MainForm : Form
 
         _gameFolderStatusLabel.Text = string.Format(L("RootSelected"), _installedVersion.DisplayName);
         ApplyStatusLabelColors(GetThemePalette(_isDarkTheme));
-        WriteLog(LF("DetectedInstallation", selectedPath));
-        WriteLog($"Installed DOOM Eternal version: {_installedVersion.DisplayName}");
-        RefreshDownpatchVersions();
+        RefreshDownpatchVersions(logVersionDetails: false);
         ApplyLanguage();
     }
 
@@ -879,10 +863,8 @@ public sealed partial class MainForm : Form
             _installedVersion = _versions.FirstOrDefault(v => v.ManifestIds.SequenceEqual(_installedVersion.ManifestIds));
         if (_doomRootFolder is not null && _selectionTask.IsCompleted && !_isRunning)
             _ = SelectInstallationAsync(_doomRootFolder, manual: false);
-        RefreshDownpatchVersions();
+        RefreshDownpatchVersions(logVersionDetails: false);
         ApplyLanguage();
-        WriteLog(LF("LoadedVersionsLog", _versions.Count));
-        WriteLog(LF("VersionsSourceLog", path));
         return true;
     }
 
@@ -1209,13 +1191,8 @@ public sealed partial class MainForm : Form
         EnsureDefaultVersionSelection();
     }
 
-    private DownpatchVersion? DetectInstalledVersion(string doomRootFolder)
-    {
-        var found = IdentifyVersion(doomRootFolder, _versions, out _installedExecutableSize);
-        WriteLogThreadSafe(LF("DetectedInstallation", doomRootFolder));
-        if (_installedExecutableSize is long size) WriteLogThreadSafe($"Executable size: {size} bytes");
-        return found;
-    }
+    private DownpatchVersion? DetectInstalledVersion(string doomRootFolder) =>
+        IdentifyVersion(doomRootFolder, _versions, out _installedExecutableSize);
 
     private static DownpatchVersion? IdentifyVersion(string doomRootFolder, IEnumerable<DownpatchVersion> versions, out long? executableSize)
     {

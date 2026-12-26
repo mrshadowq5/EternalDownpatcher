@@ -103,10 +103,6 @@ internal static class UiText
             "Files copied · {0} ({1}) from {2}",
             "Скопировано файлов · {0} ({1}) из {2}",
             "Archivos copiados · {0} ({1}) de {2}"),
-        ["NoSourceMatches"] = (
-            "No files passed verification in {0}",
-            "Ни один файл не прошёл проверку в {0}",
-            "Ningún archivo superó la verificación en {0}"),
         ["KeptInDestination"] = (
             "Verified files kept in the destination · {0} ({1})",
             "Проверено и сохранено в папке назначения · {0} ({1})",
@@ -123,14 +119,14 @@ internal static class UiText
             "Copying local file ({0:P0}): {1}",
             "Копируем локальный файл ({0:P0}): {1}",
             "Copiando archivo local ({0:P0}): {1}"),
-        ["StartingSteamDownload"] = (
-            "Starting DepotDownloader for the Steam download (up to 16 parallel chunks)…",
-            "Запускаем DepotDownloader для загрузки из Steam (до 16 частей одновременно)…",
-            "Iniciando DepotDownloader para la descarga de Steam (hasta 16 fragmentos en paralelo)…"),
-        ["ReusedCount"] = (
-            "Files available locally · {0} ({1})",
-            "Найдено файлов локально · {0} ({1})",
-            "Archivos disponibles en el disco · {0} ({1})"),
+        ["DestinationLog"] = ("Destination · {0}", "Папка назначения · {0}", "Destino · {0}"),
+        ["StartingSteamDownload"] = ("Downloading from Steam…", "Скачиваем из Steam…", "Descargando de Steam…"),
+        ["SteamFile"] = ("Downloading · {0}", "Скачиваем · {0}", "Descargando · {0}"),
+        ["SteamReceived"] = ("Downloaded from Steam · {0}", "Скачано из Steam · {0}", "Descargado de Steam · {0}"),
+        ["ReuseSummary"] = (
+            "Local files · {0} ({1})   |   Left for Steam · {2} ({3} on disk)",
+            "Локально · {0} ({1})   |   Осталось для Steam · {2} ({3} на диске)",
+            "Archivos locales · {0} ({1})   |   Pendientes de Steam · {2} ({3} en disco)"),
         ["AppUpdateTitle"] = (
             "EternalDownpatcher update",
             "Обновление EternalDownpatcher",
@@ -199,7 +195,11 @@ internal static class UiText
             "Installed version {0}   →   Target version {1}",
             "Установленная версия {0}   →   Целевая версия {1}",
             "Versión instalada {0}   →   Versión de destino {1}"),
-        ["UpgradeDone"] = ("Game upgraded to {0}.", "Игра обновлена до {0}.", "Juego actualizado a {0}."),
+        ["ElapsedMinutes"] = ("{0}m {1:D2}s {2:D3}ms", "{0} мин {1:D2} с {2:D3} мс", "{0} min {1:D2} s {2:D3} ms"),
+        ["ElapsedHours"] = ("{0}h {1}", "{0} ч {1}", "{0} h {1}"),
+        ["DownloadDone"] = ("Download All Files completed in {0}.", "Загрузка всех файлов завершена за {0}.", "Descarga completa en {0}."),
+        ["DownpatchDone"] = ("Downpatch completed in {0}.", "Откат завершён за {0}.", "Parche aplicado en {0}."),
+        ["UpgradeDone"] = ("Upgrade to {1} completed in {0}.", "Обновление до {1} завершено за {0}.", "Actualización a {1} completada en {0}."),
         ["PatchExistingMode"] = ("Downpatch", "Даунпатч игры", "Aplicar parche"),
         ["SteamSigningInLabel"] = ("Signing in…", "Вход в Steam…", "Iniciando sesión…"),
         ["SteamSignedInLabel"] = ("Signed in to Steam", "Вход выполнен", "Sesión iniciada"),
@@ -243,10 +243,6 @@ internal static class UiText
             "Patch plan includes {0} of {1} files ({2:F2} GB on disk).",
             "Файлов выбрано для патча — {0} из {1} ({2:F2} ГБ на диске).",
             "El parche incluye {0} de {1} archivos ({2:F2} GB en disco)."),
-        ["RemainingAfterReuse"] = (
-            "Files left for DepotDownloader to check · {0} ({1} on disk)",
-            "Осталось файлов для проверки через DepotDownloader · {0} ({1} на диске)",
-            "Archivos pendientes de comprobar con DepotDownloader · {0} ({1} en disco)"),
         ["ManifestPreparationNotice"] = (
             "Matching files are kept. If the source version cannot be compared, the full target file set is used.",
             "Совпадающие файлы сохраняются. Если сравнить исходную версию не удастся, используется полный набор файлов выбранной версии.",
@@ -401,9 +397,9 @@ internal static class UiText
             "Установленная версия не распознана. Размер EXE: {0} байт. Последняя поддерживаемая исходная версия: {1}.\n\nВыборочный даунпатч этой установки недоступен. Можно скачать полную старую версию в отдельную папку. Установленная игра останется без изменений.\n\nПереключиться в режим «Скачать все файлы»?",
             "No se reconoce esta instalación. Tamaño del EXE: {0} bytes. Última versión de origen compatible: {1}.\n\nNo se puede aplicar un parche selectivo. Puede descargar una versión antigua completa en otra carpeta. La instalación actual no cambiará.\n\n¿Activar Descargar todos los archivos?"),
         ["BackupRestored"] = (
-            "Backup restored successfully.",
-            "Бэкап успешно восстановлен.",
-            "Copia de seguridad restaurada correctamente."),
+            "Backup restored in {0}.",
+            "Бэкап восстановлен за {0}.",
+            "Copia de seguridad restaurada en {0}."),
         ["RestorePreparing"] = (
             "Preparing backup restoration...",
             "Подготовка восстановления бэкапа...",
@@ -412,7 +408,6 @@ internal static class UiText
             "Restoring backup: {0}/{1} files",
             "Восстановление бэкапа: {0}/{1} файлов",
             "Restaurando copia: {0}/{1} archivos"),
-        ["RestoreCurrentFile"] = ("Restoring: {0}", "Восстанавливается: {0}", "Restaurando: {0}"),
         ["RestoreCheckingVersion"] = (
             "Files restored; checking the installed version...",
             "Файлы восстановлены, проверяется версия игры...",
@@ -496,25 +491,7 @@ internal static class UiText
             "DepotDownloader was updated successfully.",
             "DepotDownloader успешно обновлён.",
             "DepotDownloader se actualizó correctamente."),
-        ["WelcomeLog"] = (
-            "Welcome to EternalDownpatcher.",
-            "Добро пожаловать в EternalDownpatcher.",
-            "Bienvenido a EternalDownpatcher."),
-        ["SelectVersionLog"] = (
-            "Select a version manually.",
-            "Выберите версию вручную.",
-            "Selecciona una versión manualmente."),
-        ["SelectRootFolderLog"] = (
-            "Select DOOM Eternal root folder.",
-            "Выберите папку DOOM Eternal.",
-            "Selecciona la carpeta de DOOM Eternal."),
-        ["WorkingFolderLog"] = ("Working folder: {0}", "Рабочая папка: {0}", "Carpeta de trabajo: {0}"),
-        ["DefaultDownloadFolderLog"] = (
-            "Default download folder: {0}",
-            "Папка загрузки по умолчанию: {0}",
-            "Carpeta de descarga predeterminada: {0}"),
         ["LoadedVersionsLog"] = ("Loaded versions: {0}", "Загружено версий: {0}", "Versiones cargadas: {0}"),
-        ["VersionsSourceLog"] = ("Versions source: {0}", "Источник версий: {0}", "Fuente de versiones: {0}"),
         ["CheckingVersionData"] = (
             "Checking game versions on GitHub...",
             "Фоновая проверка версий игры на GitHub...",

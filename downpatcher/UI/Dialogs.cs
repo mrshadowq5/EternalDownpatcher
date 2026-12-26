@@ -271,8 +271,12 @@ public sealed partial class MainForm
         return MessageBox.Show(this, message, "Restore backup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
     }
 
-    private void ShowRestoreCompleted(bool completeBackup) =>
-        Dialogs.ShowInformation(this, completeBackup ? L("BackupRestored") : L("BackupRestored") + "\n\n" + L("LegacyBackupWarning"));
+    private void ShowCompletion(string message, string? warning = null)
+    {
+        if (warning is not null) WriteLog(warning);
+        WriteLog(message);
+        Dialogs.ShowInformation(this, warning is null ? message : message + "\n\n" + warning);
+    }
 
     private bool ConfirmCreateFolder() =>
         MessageBox.Show(this, L("DownloadFolderDoesNotExistCreate"), L("CreateDownloadFolder"),

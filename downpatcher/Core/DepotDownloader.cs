@@ -35,12 +35,45 @@ public sealed partial class MainForm : Form
             throw new InvalidOperationException("Filelist path is empty.");
         ProcessStartInfo startInfo = DepotDownloadCommand.Create(depotDownloaderPath, depotIds,
             manifestIds, fileListPath, validateFiles, username, rememberPassword, outputFolder, manifestOnly);
+        IProgress<string> progress = new Progress<string>(file =>
+        {
+            if (_isRunning && !cancellationToken.IsCancellationRequested && !IsDisposed && !Disposing)
+                _gameFolderStatusLabel.Text = LF("SteamFile", file);
+        });
         int exitCode = await DepotDownloaderRunner.RunAsync(startInfo, password, RequestSteamGuardCodeAsync,
-            message => WriteLogThreadSafe($"DepotDownloader> {message}"), cancellationToken);
+            message =>
+            {
+                if (FormatDepotOutput(message, manifestOnly, progress.Report) is { } line)
+                    WriteLogThreadSafe(line);
+            }, cancellationToken);
         if (exitCode != 0)
         {
             throw new InvalidOperationException(LF("DepotFailed", exitCode));
         }
+    }
+
+    // Filter only routine output after prompt handling and redaction. Keep unexpected messages for diagnostics.
+    private string? FormatDepotOutput(string message, bool manifestOnly, Action<string> showFile)
+    {
+        var progress = Regex.Match(message, @"^\d{1,3}(?:[.,]\d+)?% (.+)$");
+        if (progress.Success && Path.IsPathFullyQualified(progress.Groups[1].Value))
+        {
+            showFile(Path.GetFileName(progress.Groups[1].Value));
+            return null;
+        }
+        var total = Regex.Match(message, @"^Total downloaded: (\d+) bytes \(\d+ bytes uncompressed\) from \d+ depots?$");
+        if (total.Success && long.TryParse(total.Groups[1].Value, out long bytes))
+            return manifestOnly ? null : LF("SteamReceived", LocalSize(bytes));
+
+        if (message is "Connecting to Steam3... Done!" or "Done!" or "Disconnected from Steam" ||
+            Regex.IsMatch(message, @"^(?:Logging '.+' into Steam3\.\.\.|Using Steam3 suggested CellID: \d+|Got \d+ licenses for account!|Got AppInfo for \d+|Using app branch: '[^']*'\.)$") ||
+            Regex.IsMatch(message, @"^(?:Got depot key for \d+ result: OK|Got manifest request code for depot \d+ from app \d+, manifest \d+, result: \d+)$") ||
+            Regex.IsMatch(message, @"^(?:Processing depot \d+|Downloading depot \d+(?: manifest)?|Manifest \d+ \([\d/: ]+\)|Depot \d+ - Downloaded \d+ bytes \(\d+ bytes uncompressed\))$") ||
+            Regex.IsMatch(message, @"^Using filelist: '.+'\.$") ||
+            (message.StartsWith("Pre-allocating ", StringComparison.Ordinal) && Path.IsPathFullyQualified(message["Pre-allocating ".Length..])))
+            return null;
+
+        return "DepotDownloader> " + message;
     }
 }
 
